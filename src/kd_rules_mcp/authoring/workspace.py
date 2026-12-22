@@ -242,11 +242,11 @@ class RulesWorkspace:
         if document is None:
             raise RulesFormatError(f"Проект «{project_id}» не загружен из снимка")
         destination = self.check_destination(path, overwrite=overwrite, allowed=allowed)
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Сначала байты: отказ писателя не создаёт каталог и не трогает прежний файл.
+        data = dump_rules(document)
         if destination.is_file():
-            data = preserve_line_endings(destination.read_bytes(), dump_rules(document))
-        else:
-            data = dump_rules(document)
+            data = preserve_line_endings(destination.read_bytes(), data)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
         project.saved_path = destination
         project.saved_sha256 = base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
@@ -313,9 +313,10 @@ class RulesWorkspace:
         document = project.document
         if document is None:
             raise RulesFormatError(f"Проект «{project_id}» не загружен, снимок не записан")
+        data = dump_rules(document)
         directory = self._snapshot_dir(project.id)
         directory.mkdir(parents=True, exist_ok=True)
-        _atomic_write(directory / "rules.xml", dump_rules(document))
+        _atomic_write(directory / "rules.xml", data)
         if project.handlers is not None:
             _atomic_write(directory / "handlers.json", _dump_handlers(project.handlers))
         _atomic_write(directory / "meta.json", _dump_meta(project))
@@ -367,9 +368,14 @@ class RulesWorkspace:
             private=private,
         )
         self._projects[project.id] = project
+        try:
+            self.snapshot(project.id)
+        except Exception:
+            # Без снимка проект не переживёт перезапуск: не оставляем его и в списке.
+            self._projects.pop(project.id)
+            raise
         if normalized_path is not None and not private:
             self._by_source[normalized_path] = project.id
-        self.snapshot(project.id)
         return project
 
     def _lookup(self, project_id: str) -> RulesProject:

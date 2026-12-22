@@ -212,6 +212,7 @@ TOOL_EFFECTS: dict[str, tuple[str, str]] = {
     "pko_create_many": ("workspace", 'project snapshot with mode="apply"; preview writes nothing'),
     "rules_validate": ("workspace", "remembers structures in the project snapshot"),
     "rules_diff": ("read", ""),
+    "rules_upgrade_check": ("read", ""),
     "handlers_export": ("project", "folder inside a project rules_dir; otherwise workspace"),
     "handlers_locate": ("read", ""),
     "rules_trace": ("read", ""),
@@ -1327,6 +1328,49 @@ def create_server(service: Kd2Service) -> MCPServer:
             offset,
             limit,
             detail,
+        )
+
+    @server.tool()
+    async def rules_upgrade_check(
+        project_id: ProjectId,
+        new_source_structure: Annotated[
+            str | None, Field(description="Updated source structure")
+        ] = None,
+        new_target_structure: Annotated[
+            str | None, Field(description="Updated target structure")
+        ] = None,
+        source_structure: Annotated[
+            str | None, Field(description="Previous source; default last rules_validate")
+        ] = None,
+        target_structure: Annotated[
+            str | None, Field(description="Previous target; default last rules_validate")
+        ] = None,
+        exchange_project_id: Annotated[
+            str | None, Field(description="Paired kit; default last rules_validate")
+        ] = None,
+        section: Annotated[
+            str, Field(description="Page: new, changed, gone, affected, mentions")
+        ] = "new",
+        level: Annotated[
+            str | None, Field(description="Filter new/changed/gone by severity")
+        ] = None,
+        offset: Offset = 0,
+        limit: Limit = 50,
+    ) -> dict[str, Any]:
+        """Compare rules_validate on previous and updated structures: issue diff,
+        affected rules, removed-name mentions. Read-only."""
+        return await call(
+            service.rules_upgrade_check,
+            project_id,
+            new_source_structure,
+            new_target_structure,
+            source_structure,
+            target_structure,
+            exchange_project_id,
+            section,
+            level,
+            offset,
+            limit,
         )
 
     @server.tool()

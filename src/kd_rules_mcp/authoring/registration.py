@@ -18,8 +18,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from kd_rules_mcp.errors import RuleEditError
 from kd_rules_mcp.kd2.model import ExchangeRules, Node, RegistrationRules
-from kd_rules_mcp.kd2.xmlstyle import KD_STYLE
+from kd_rules_mcp.kd2.xmlstyle import KD_STYLE, forbidden_character, visible_text
 from kd_rules_mcp.structures.db import read_meta
 from kd_rules_mcp.structures.queries import (
     MAX_LIMIT,
@@ -350,7 +351,22 @@ def build_registration_rules(
     document = _document(
         connection, plan, exchange_plan, content, rules, name, comment, created_at, identifier
     )
+    _reject_characters(document)
     return RegistrationBuild(document, warnings)
+
+
+def _reject_characters(document: RegistrationRules) -> None:
+    """Отклоняет тексты и константы с символом, запрещённым в XML: файл с ним не прочитать."""
+    places = [("правила регистрации", document.root)]
+    rules = document.rules()
+    places[:0] = zip(pro_addresses(rules), rules, strict=True)
+    for address, root in places:
+        for node in root.walk_all():
+            texts = [(node.tag, node.text), *node.attrs.items(), *node.values.items()]
+            for name, value in texts:
+                found = forbidden_character(value) if isinstance(value, str) else None
+                if found is not None:
+                    raise RuleEditError(visible_text(f"{address}: поле «{name}» — {found}"))
 
 
 def _selection(

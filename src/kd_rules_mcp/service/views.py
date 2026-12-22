@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from kd_rules_mcp.authoring.candidates import Candidate, Confidence
+from kd_rules_mcp.authoring.candidates import Candidate, Confidence, NearestValue
 from kd_rules_mcp.authoring.edits import (
     CONVERSION_KIND,
     BatchUpdate,
@@ -221,6 +221,11 @@ def candidate_row(candidate: Candidate, path: str) -> dict[str, Any]:
     if candidate.note:
         row["note"] = candidate.note
     return row
+
+
+def nearest_row(item: NearestValue) -> dict[str, Any]:
+    """Элемент подсказки `nearest`: имя приёмника, оценка и занятость парой."""
+    return {"name": item.name, "score": item.score, "taken": item.taken}
 
 
 def object_row(candidate: Candidate) -> dict[str, Any]:

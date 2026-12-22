@@ -21,8 +21,11 @@
 Класс «по синониму» — собственное расширение (в КД его нет): пара несопоставленных элементов одного
 вида с одинаковым непустым синонимом при разных именах; только подсказка, `auto = False`.
 Имена и синонимы сравниваются без учёта регистра, как ключи 1С.
+Подсказки похожих значений приёмника для значения источника без пары — собственное расширение,
+в КД его нет; порог сходства — из design.md, Р7.
 """
 
+import difflib
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -57,6 +60,8 @@ COMPOSITION_MIN_SHARE = 0.7
 COMPOSITION_MIN_COMMON = 5
 COMPOSITION_NOISE_SHARE = 0.15
 COMPOSITION_NOISE_MIN_OBJECTS = 20
+NEAREST_MIN_SCORE = 0.5
+NEAREST_LIMIT = 3
 _VALUE_COMPOSITION_KINDS = frozenset(
     name.casefold() for name in ("Перечисление", "ТочкаМаршрутаБизнесПроцесса")
 )
@@ -98,6 +103,15 @@ class Candidate:
     children: tuple["Candidate", ...] = ()
     share: float | None = None
     common: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class NearestValue:
+    """Похожее значение приёмника: имя, оценка сходства и занятость парой."""
+
+    name: str
+    score: float
+    taken: bool
 
 
 @dataclass(slots=True)
@@ -293,6 +307,76 @@ def value_candidates(
         check_types=False,
         recurse=False,
     )
+
+
+def nearest_values(
+    source_names: Iterable[str], candidates: Sequence[Candidate]
+) -> dict[str, tuple[NearestValue, ...]]:
+    """Имя источника без пары → до трёх похожих значений приёмника; без похожих имени в ответе нет.
+
+    Перечень — готовые кандидаты `value_candidates` целиком: из него берутся и значения приёмника,
+    и их занятость. Порог и порядок — по неокруглённой оценке; в элементе она округлена до 0,01.
+    """
+    targets: dict[str, tuple[str, bool]] = {}
+    for item in candidates:
+        if item.target is not None:
+            key = item.target.name.strip().casefold()
+            _name, taken = targets.get(key, ("", False))
+            targets[key] = (item.target.name, taken or item.source is not None)
+    result: dict[str, tuple[NearestValue, ...]] = {}
+    for source_name in source_names:
+        ranked = _rank_names(source_name.strip().casefold(), targets)
+        if ranked:
+            result[source_name] = tuple(
+                NearestValue(targets[key][0], round(score, 2), targets[key][1])
+                for score, key in ranked
+            )
+    return result
+
+
+def _rank_names(source: str, targets: Iterable[str]) -> list[tuple[float, str]]:
+    """До трёх лучших оценок `ratio` с именами приёмника (все имена — без регистра).
+
+    Порядок сторон существен: `ratio` несимметричен, источник — вторая последовательность.
+    Полный `ratio` дорог: на справочнике с 1400 предопределёнными страница считалась 29 с. Поэтому
+    имена идут по убыванию верхней оценки, и перебор кончается, когда она ниже третьего лучшего:
+    в тройку уже никто не войдёт. Верхняя оценка — та же формула от длины наибольшей общей
+    подпоследовательности: совпавшие блоки `SequenceMatcher` сами образуют общую.
+    """
+    masks: dict[str, int] = {}
+    for index, char in enumerate(source):
+        masks[char] = masks.get(char, 0) | 1 << index
+    bounds: list[tuple[float, str]] = []
+    for target in targets:
+        total = len(source) + len(target)
+        bound = 2 * _common_length(masks, len(source), target) / total if total else 1.0
+        if bound >= NEAREST_MIN_SCORE:
+            bounds.append((bound, target))
+    matcher = difflib.SequenceMatcher(None, "", source, autojunk=False)
+    best: list[tuple[float, str]] = []
+    for bound, target in sorted(bounds, reverse=True):
+        if len(best) == NEAREST_LIMIT and bound < best[-1][0]:
+            break
+        matcher.set_seq1(target)
+        score = matcher.ratio()
+        if score >= NEAREST_MIN_SCORE:
+            best.append((score, target))
+            best.sort(key=lambda item: (-item[0], item[1]))
+            del best[NEAREST_LIMIT:]
+    return best
+
+
+def _common_length(masks: dict[str, int], size: int, text: str) -> int:
+    """Длина наибольшей общей подпоследовательности; `masks` — позиции букв первой строки битами.
+
+    Побитовый счёт Хюрё: нулевые биты строки состояния — длина общей подпоследовательности.
+    """
+    full = (1 << size) - 1
+    state = full
+    for char in text:
+        common = state & masks.get(char, 0)
+        state = (state + common | state - common) & full
+    return size - state.bit_count()
 
 
 def auto_allowed(source_types: Iterable[str], target_types: Iterable[str]) -> bool:

@@ -60,10 +60,12 @@ from kd_rules_mcp.errors import (
 )
 from kd_rules_mcp.kd2.model import ExchangeRules, Node, rule_code
 from kd_rules_mcp.kd2.schema import CONVERSION_EVENTS, Policy, Scalar, ValueType
+from kd_rules_mcp.kd2.xmlstyle import forbidden_character, visible_text
 from kd_rules_mcp.structures.queries import NotFound, find_object
 from kd_rules_mcp.structures.xmldump import KINDS as _METADATA_KINDS
 from kd_rules_mcp.validation.address import (
     CONVERSION_ADDRESS,
+    TITLES,
     pks_address,
     pks_base_segment,
     pks_candidates,
@@ -302,6 +304,7 @@ def create_rule(
             "пустая строка удаляет событие."
         )
     _require_key(kind_name, key)
+    _reject_characters(_label(kind_name, key, owner), fields, key)
     list_group = _list_group(rules, kind_name, group)
     node = Node.new(kind_name, _tag(kind_name))
     _set_identity(node, kind_name, key)
@@ -351,8 +354,10 @@ def update_rule(
     if not fields:
         raise RuleEditError("Нет полей для правки: передайте в fields хотя бы одно поле")
     if kind_name == CONVERSION_KIND:
+        _reject_characters(CONVERSION_ADDRESS, fields)
         return _update_conversion(rules, key, fields)
     _require_key(kind_name, key)
+    _reject_characters(_label(kind_name, key, owner), fields)
     container, node, pko = _require(rules, kind_name, key, owner)
     old_code = node.code
     previous_target = side_name(node, TARGET)
@@ -404,6 +409,7 @@ def update_rules(
     _reject_count(expected_count)
     if isinstance(keys, str) or isinstance(except_keys, str):
         raise ValueError("keys и except_keys должны быть списками кодов")
+    _reject_characters("Пачка правил", fields)
     if kind_name in _TOP_BATCH:
         if owner:
             raise ValueError("Для ПКО и ПВД параметр owner не передаётся")
@@ -734,6 +740,7 @@ def create_pko_with_properties(
     """
     if not code:
         raise RuleEditError("Пустой адрес правила")
+    _reject_characters(_label("pko", code), fields, code)
     list_group = _list_group(rules, "pko", group)
     source_ref = _require_object(source, source_object)
     target_ref = _require_object(target, target_object)
@@ -794,8 +801,12 @@ def create_pko_many(
     if kind is not None and not isinstance(kind, str):
         raise ValueError("kind должен быть строкой")
     _reject_batch_pko_fields(fields)
+    _reject_characters("Пачка ПКО", fields)
     list_group = _list_group(rules, "pko", group)
     specs = _resolve_pair_specs(source, target, kind, pairs)
+    for spec in specs:
+        if spec.code is not None:
+            _reject_characters(_label("pko", spec.code), None, spec.code)
     inserted: list[tuple[_Inserted, Node]] = []
     items: list[PkoBatchItem] = []
     sides = load_sides(source, target)
@@ -1245,6 +1256,34 @@ def _require_key(kind_name: str, key: str) -> None:
     _tag(kind_name)
     if not key:
         raise RuleEditError("Пустой адрес правила")
+
+
+def _label(kind_name: str, key: str, owner: str = "") -> str:
+    """Адрес правила из аргументов вызова — для отказа до поиска узла."""
+    if kind_name in ("pks", "pks_group"):
+        return pks_address(owner, key)
+    if kind_name == "pkz":
+        return pkz_address(owner, key)
+    return f"{TITLES.get(kind_name, kind_name)} «{key}»"
+
+
+def _reject_characters(
+    label: str, fields: Mapping[str, FieldValue] | None, key: str | None = None
+) -> None:
+    """Отклоняет правку с символом, запрещённым в XML, до изменения документа.
+
+    Такой символ писатель не запишет, а снимок проекта пишется уже после правки модели.
+    """
+    texts: list[tuple[str, object]] = [] if key is None else [("адрес", key)]
+    for name, value in (fields or {}).items():
+        if isinstance(value, Mapping):
+            texts.extend((f"поле «{name}.{part}»", item) for part, item in value.items())
+        else:
+            texts.append((f"поле «{name}»", value))
+    for place, text in texts:
+        found = forbidden_character(text) if isinstance(text, str) else None
+        if found is not None:
+            raise RuleEditError(visible_text(f"{label}: {place} — {found}; правка не применена"))
 
 
 def _set_identity(node: Node, kind_name: str, key: str) -> None:

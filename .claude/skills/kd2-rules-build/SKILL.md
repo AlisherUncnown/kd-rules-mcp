@@ -47,7 +47,7 @@ XML и проверяет; что во что конвертировать, ре
 
 `project_list` → **в начале каждой задачи** `structure_load_project(project)` для обеих сторон (кэш —
 `reused: true`; после ручной правки XML — `force: true`). Объект — `structure_object`, значения —
-`structure_values`. После обновления конфигурации — новая структура, `structure_compare`, `rules_validate`.
+`structure_values`. После обновления конфигурации — новая структура и `rules_upgrade_check`.
 Подробности — `references/start.md`.
 
 ## 1. Правила

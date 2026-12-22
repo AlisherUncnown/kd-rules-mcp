@@ -76,6 +76,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "Checks": (
         "rules_validate",
         "rules_diff",
+        "rules_upgrade_check",
         "handlers_export",
         "handlers_locate",
         "rules_trace",

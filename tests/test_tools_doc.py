@@ -126,7 +126,8 @@ def test_tool_schema_context_budget(tmp_path: Path) -> None:
     # однословных описаниях полей (вместо урезания чужих описаний).
     # download_link и upload_link (remote-file-links, #88) — около 870 знаков.
     # ed_migration_draft — один инструмент, около 1500 знаков схемы и описания.
-    assert len(serialized) <= 63_350, f"Схемы: {len(serialized)} знаков"
+    # rules_upgrade_check — 1298 знаков схемы и описания.
+    assert len(serialized) <= 64_648, f"Схемы: {len(serialized)} знаков"
     descriptions = sum(len(tool.description or "") for tool in tools)
     assert descriptions >= 6_000, f"Описания инструментов: {descriptions} знаков"
     for tool in tools:

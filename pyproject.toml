@@ -1,6 +1,6 @@
 [project]
 name = "kd-rules-mcp"
-version = "1.17.0"
+version = "1.18.0"
 description = "MCP-сервер правил обмена «Конвертации данных 2» (1С): разбор, сопоставление, правка и проверка"
 readme = "README.md"
 license = "MIT"

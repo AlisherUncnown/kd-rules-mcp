@@ -10,6 +10,7 @@
 """
 
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from kd_rules_mcp.kd2.model import ExchangeRules, Node, RegistrationRules, rule_code
@@ -48,6 +49,10 @@ REF_PREFIXES = (
     "БизнесПроцессСсылка.",
     "ТочкаМаршрутаБизнесПроцессаСсылка.",
     "ЗадачаСсылка.",
+)
+# Виды приёмника, при которых группа ПКС — коллекция (БСП:11609-11636); ещё `НаборДвижений…`.
+_COLLECTION_KINDS = frozenset(
+    {"ТабличнаяЧасть", "ПодчиненныйСправочник", "НаборЗаписейПоследовательности"}
 )
 # Сколько адресов ПКС попадает в текст замечания.
 _REF_ONLY_SHOWN = 3
@@ -374,8 +379,9 @@ def _check_pks_list(
         if not item.is_group:
             _check_pks_types(context, pko, item, found, path)
             continue
-        # Свойства группы проверяются на той стороне, где найдена сама группа.
-        sub_objects, sub_prefixes, sub_kinds = _child_scope(item, objects, prefixes, found)
+        sub_objects, sub_prefixes, sub_kinds = child_scope(
+            context.sides, item, objects, prefixes, parent_kinds, found
+        )
         _check_pks_list(context, pko, item, sub_objects, sub_prefixes, sub_kinds, f"{path}/")
 
 
@@ -396,8 +402,7 @@ def _resolve_side(
     name = side_name(node, side)
     if obj is None or structure is None or not name:
         return None
-    child = node.child(side)
-    group_kind = str(child.attrs.get("Вид", "")) if child is not None and node.is_group else ""
+    group_kind = _side_kind(node, side) if node.is_group else ""
     full_path = f"{prefix}{name}"
     prop = structure.find(obj, full_path, parent_kind, group_kind)
     return prop, full_path, group_kind, obj.type_name
@@ -437,22 +442,73 @@ def _check_pks_sides(
     return found
 
 
-def _child_scope(
+def _side_kind(node: Node, side: str) -> str:
+    """Вид свойства на стороне (`ТабличнаяЧасть`, `НаборДвижений…`); пусто — вид не задан."""
+    child = node.child(side)
+    return str(child.attrs.get("Вид", "")) if child is not None else ""
+
+
+def is_plain_group(group: Node) -> bool:
+    """Простая группировка: исполнитель выгружает её ПКС так, будто группы нет.
+
+    Решает только вид приёмника (БСП:11609-11654, УО:7737): табличная часть, подчинённый
+    справочник и наборы записей — коллекции, всё остальное — `ВыгрузитьСвойства` с тем же
+    источником и тем же узлом (БСП:11656). Имена и сторона источника на это не влияют.
+    """
+    kind = _side_kind(group, TARGET)
+    return kind not in _COLLECTION_KINDS and "НаборДвижений" not in kind
+
+
+def child_scope(
+    structures: Mapping[str, "Structure | None"],
     group: Node,
     objects: dict[str, StructureObject | None],
     prefixes: dict[str, str],
+    parent_kinds: dict[str, str],
     found: dict[str, Property | None],
 ) -> tuple[dict[str, StructureObject | None], dict[str, str], dict[str, str]]:
-    """Контекст детей группы. Вид родителя — у найденного свойства, не у атрибута `Вид`."""
+    """Контекст детей группы: объекты, префиксы путей и виды родителей по сторонам.
+
+    Общий для `rules_validate` и `rules_upgrade_check`: иначе они разошлись бы в том, какие
+    реквизиты читает группа.
+
+    Простая группировка прозрачна: дети читаются и пишутся на уровне самой группы, даже если
+    в источнике у неё названа табличная часть. У коллекции дети проверяются на той стороне, где
+    она найдена; вид родителя — у найденного свойства, не у атрибута `Вид`.
+    """
+    if is_plain_group(group):
+        return objects, prefixes, parent_kinds
+    names = {side: side_name(group, side) for side in (SOURCE, TARGET)}
+    collections = dict(found)
+    if _source_named_by_target(group):
+        structure, obj = structures[SOURCE], objects[SOURCE]
+        names[SOURCE] = names[TARGET]
+        if structure is not None and obj is not None:
+            path = f"{prefixes[SOURCE]}{names[SOURCE]}"
+            collections[SOURCE] = structure.find(obj, path, parent_kinds[SOURCE], "ТабличнаяЧасть")
     sub_objects: dict[str, StructureObject | None] = {}
     sub_prefixes: dict[str, str] = {}
     sub_kinds: dict[str, str] = {}
     for side in (SOURCE, TARGET):
-        prop = found[side]
+        prop = collections[side]
         sub_objects[side] = objects[side] if prop is not None else None
-        sub_prefixes[side] = f"{prefixes[side]}{side_name(group, side)}."
+        sub_prefixes[side] = f"{prefixes[side]}{names[side]}."
         sub_kinds[side] = prop.kind if prop is not None else ""
     return sub_objects, sub_prefixes, sub_kinds
+
+
+def _source_named_by_target(group: Node) -> bool:
+    """Источник у коллекции не указан: берётся `Источник[ПКГС.Приемник]` (БСП:11768-11770).
+
+    Коллекцию из `ПередОбработкойВыгрузки` или входящих данных (БСП:11715-11723) по структуре
+    не узнать — свойства источника у такой группы не проверяются.
+    """
+    return not (
+        side_name(group, SOURCE)
+        or _side_kind(group, SOURCE)
+        or group.get("ПередОбработкойВыгрузки")
+        or group.get("ПолучитьИзВходящихДанных") is True
+    )
 
 
 def _scope_at(
@@ -470,7 +526,9 @@ def _scope_at(
             )
             if resolved is not None:
                 found[side] = resolved[0]
-        objects, prefixes, parent_kinds = _child_scope(group, objects, prefixes, found)
+        objects, prefixes, parent_kinds = child_scope(
+            context.sides, group, objects, prefixes, parent_kinds, found
+        )
     return objects, prefixes, parent_kinds
 
 

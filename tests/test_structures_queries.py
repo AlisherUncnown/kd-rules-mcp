@@ -307,6 +307,64 @@ def test_compare_sees_added_value_removed_property_and_changed_type(tmp_path: Pa
     assert diff.counts()["removed_properties"] == 1
 
 
+def _movement_document(path: Path, columns: list[tuple[str, str]]) -> sqlite3.Connection:
+    """Документ с одноимёнными ТЧ и набором движений; `columns` — (вид родителя, тип) `Сумма`."""
+    connection = db.create(path)
+    connection.execute(
+        "INSERT INTO objects (id, kind, name, type_name) VALUES "
+        "(1, 'Документ', 'Приход', 'ДокументСсылка.Приход')"
+    )
+    connection.execute("INSERT INTO type_sets (id, types) VALUES (1, 'Число'), (2, 'Строка')")
+    parents = {"ТабличнаяЧасть": 1, "НаборДвиженийРегистраНакопления": 2}
+    connection.executemany(
+        "INSERT INTO properties (id, object_id, kind, name, path, is_group) "
+        "VALUES (?, 1, ?, 'Товары', 'Товары', 1)",
+        [(row_id, kind) for kind, row_id in parents.items()],
+    )
+    connection.executemany(
+        "INSERT INTO properties (object_id, parent_id, kind, name, path, type_set_id) "
+        "VALUES (1, ?, 'Реквизит', 'Сумма', 'Товары.Сумма', ?)",
+        [(parents[kind], {"Число": 1, "Строка": 2}[type_name]) for kind, type_name in columns],
+    )
+    # `compare_structures` читает строки по именам колонок.
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def test_compare_distinguishes_table_section_from_movements(tmp_path: Path) -> None:
+    """Одноимённые реквизиты ТЧ и набора движений: удаление, смена типа и перенос видны."""
+    table, movements = "ТабличнаяЧасть", "НаборДвиженийРегистраНакопления"
+    key = "Документ.Приход|Товары.Сумма|Реквизит"
+    both = _movement_document(tmp_path / "both.db", [(table, "Число"), (movements, "Число")])
+    only_table = _movement_document(tmp_path / "table.db", [(table, "Число")])
+    only_movements = _movement_document(tmp_path / "movements.db", [(movements, "Число")])
+    retyped = _movement_document(tmp_path / "retyped.db", [(table, "Строка"), (movements, "Число")])
+    table_retyped = _movement_document(tmp_path / "table_retyped.db", [(table, "Строка")])
+    try:
+        assert sum(compare_structures(both, both).counts().values()) == 0
+
+        removed = compare_structures(both, only_movements)
+        assert removed.removed_properties == [f"{key}|{table}"]
+        assert removed.added_properties == [] and removed.changed_properties == []
+        assert compare_structures(only_table, both).added_properties == [f"{key}|{movements}"]
+
+        changed = compare_structures(both, retyped).changed_properties
+        assert [(item["key"], item["new_types"]) for item in changed] == [
+            (f"{key}|{table}", ["Строка"])
+        ]
+
+        moved = compare_structures(only_table, only_movements)
+        assert moved.removed_properties == [f"{key}|{table}"]
+        assert moved.added_properties == [f"{key}|{movements}"]
+
+        # Без одноимённого свойства у другого родителя ключ прежний.
+        plain = compare_structures(only_table, table_retyped).changed_properties
+        assert [item["key"] for item in plain] == [key]
+    finally:
+        for connection in (both, only_table, only_movements, retyped, table_retyped):
+            connection.close()
+
+
 def test_full_object_card_matches_paged_describe(tmp_path: Path) -> None:
     """Свойства за пределом страницы, пустые строки типов и повтор пути совпадают со страницами."""
     connection = db.create(tmp_path / "wide.sqlite")

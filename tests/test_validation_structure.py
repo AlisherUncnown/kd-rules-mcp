@@ -11,7 +11,7 @@ import pytest
 from kd_rules_mcp.kd2.model import RegistrationRules
 from kd_rules_mcp.kd2.rules_io import load_exchange_rules, load_registration_rules
 from kd_rules_mcp.structures.store import StructureStore
-from kd_rules_mcp.validation.address import pks_candidates, side_name
+from kd_rules_mcp.validation.address import pks_candidates, side_name, walk_pks
 from kd_rules_mcp.validation.algorithms import check_algorithm_refs
 from kd_rules_mcp.validation.report import Issue, Level, ValidationReport
 from kd_rules_mcp.validation.structure import _listed_types, check_rule, check_structures
@@ -152,6 +152,93 @@ def test_tabular_section_paths_and_group_kind(sides: tuple[sqlite3.Connection, .
     assert len(first) == 1 and side_name(first[0][1], "Источник") == "Спецификация"
     assert len(second) == 1 and side_name(second[0][1], "Источник") == "Товары"
     assert "«НаборДвиженийРегистраНакопления»" in report.issues[1].message
+
+
+def _group_xml(source: str, target: str, body: str, extra: str = "") -> str:
+    """Группа ПКС; пустое имя стороны — и пустой вид, как пишет КД."""
+    source_kind = "ТабличнаяЧасть" if source else ""
+    target_kind = "ТабличнаяЧасть" if target else ""
+    return (
+        f'<Группа>{extra}<Источник Имя="{source}" Вид="{source_kind}"/>'
+        f'<Приемник Имя="{target}" Вид="{target_kind}"/>{body}</Группа>'
+    )
+
+
+def _pks_sides(sides: tuple[sqlite3.Connection, ...], group: str) -> list[tuple[str, str]]:
+    """Замечания `pks_source` / `pks_target` группы: (проверка, путь ПКС).
+
+    Правка одного правила (`check_rule`) обязана видеть то же, что проверка документа.
+    """
+    rules = load_exchange_rules(
+        rules_xml(pko_xml("Номенклатура", NOMENCLATURE, NOMENCLATURE, group))
+    )
+    source, target = sides
+    checks = ("structure.pks_source", "structure.pks_target")
+    full = [i for i in check_structures(rules, source, target).issues if i.check in checks]
+    properties = rules.pko()[0].child("Свойства")
+    assert properties is not None
+    single = [
+        issue
+        for _, node in walk_pks(properties)
+        for issue in check_rule(rules, node, source, target).issues
+        if issue.check in checks
+    ]
+    assert single == full
+    return [(i.check, i.address.removeprefix("ПКО «Номенклатура» / ПКС ")) for i in full]
+
+
+def test_group_without_names_is_transparent(sides: tuple[sqlite3.Connection, ...]) -> None:
+    """Простая группировка (БСП:11654-11657): ПКС внутри проверяются по реквизитам объекта."""
+    broken = _group_xml(
+        "", "", pks_xml("Нет", "Артикул") + pks_xml("КомментарийРасш", "КомментарийРасш")
+    )
+    assert _pks_sides(sides, broken) == [
+        ("structure.pks_source", "#1/Артикул"),
+        # Реквизит есть только в источнике (расширение).
+        ("structure.pks_target", "#1/КомментарийРасш"),
+    ]
+    assert _pks_sides(sides, _group_xml("", "", pks_xml("Артикул", "Артикул"))) == []
+
+
+def test_group_without_names_checks_types(sides: tuple[sqlite3.Connection, ...]) -> None:
+    """Ссылка без ПКО внутри простой группировки — то же замечание, что и вне группы."""
+    owner = pks_xml("Владелец", "Владелец", "Свойство")
+    xml = rules_xml(pko_xml("Номенклатура", NOMENCLATURE, NOMENCLATURE, _group_xml("", "", owner)))
+    assert [i.address for i in only(check(sides, xml), "structure.pko_missing")] == [
+        "ПКО «Номенклатура» / ПКС #1/Владелец"
+    ]
+
+
+def test_group_named_only_in_source_reads_object(sides: tuple[sqlite3.Connection, ...]) -> None:
+    """Вид приёмника пуст — ТЧ источника не читается: ПКС берут реквизиты объекта (БСП:11656)."""
+    column = _group_xml("Товары", "", pks_xml("Номенклатура", "Номенклатура"))
+    assert _pks_sides(sides, column) == [
+        ("structure.pks_source", "Товары/Номенклатура"),
+        ("structure.pks_target", "Товары/Номенклатура"),
+    ]
+    assert _pks_sides(sides, _group_xml("Товары", "", pks_xml("Артикул", "Артикул"))) == []
+
+
+def test_group_named_only_in_target_reads_same_section(
+    sides: tuple[sqlite3.Connection, ...],
+) -> None:
+    """Источник пуст — исполнитель берёт `Источник[ПКГС.Приемник]` (БСП:11768-11770)."""
+    body = pks_xml("Артикул", "Номенклатура")
+    assert _pks_sides(sides, _group_xml("", "Товары", body)) == [
+        ("structure.pks_source", "Товары/Номенклатура")
+    ]
+    assert (
+        _pks_sides(sides, _group_xml("", "Товары", pks_xml("Номенклатура", "Номенклатура"))) == []
+    )
+    # Коллекцию из обработчика или входящих данных по структуре не узнать.
+    for extra in (
+        "<ПередОбработкойВыгрузки>КоллекцияОбъектов = Таблица;</ПередОбработкойВыгрузки>",
+        "<ПолучитьИзВходящихДанных>true</ПолучитьИзВходящихДанных>",
+    ):
+        assert _pks_sides(sides, _group_xml("", "Товары", body, extra)) == []
+        # Сторона приёмника проверяется по-прежнему.
+        wrong = _group_xml("", "Товары", pks_xml("", "Аналитика"), extra)
+        assert _pks_sides(sides, wrong) == [("structure.pks_target", "Товары/Аналитика")]
 
 
 def test_check_rule_reports_only_the_touched_node(sides: tuple[sqlite3.Connection, ...]) -> None:

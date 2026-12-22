@@ -1,5 +1,7 @@
 """Кандидаты сопоставления (спецификация `rules-authoring`, «Кандидаты сопоставления»)."""
 
+import random
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from kd_rules_mcp.authoring.candidates import (
     property_candidates,
     value_candidates,
 )
+from kd_rules_mcp.service import Kd2Service, Settings
 from kd_rules_mcp.structures.queries import NotFound
 from tests.sqlite_structure import Prop, StructureBuilder
 
@@ -431,3 +434,251 @@ def test_composition_ignores_non_composition_members(tmp_path: Path, excluded: s
     found = object_candidates(source.conn, target.conn)
     assert len(found) == 2
     assert all(item.confidence is Confidence.NO_PAIR for item in found)
+
+
+def _load_values(
+    tmp_path: Path,
+    source_values: list[tuple[str, str]],
+    target_values: list[tuple[str, str]],
+) -> Kd2Service:
+    service = Kd2Service(Settings(cache_dir=tmp_path / "cache", workspace=tmp_path / "workspace"))
+    for structure, values in (("source", source_values), ("target", target_values)):
+        builder = StructureBuilder(service.store.path(structure))
+        builder.add("Перечисление", "Виды", values=values)
+        builder.conn.commit()
+        builder.conn.close()
+    return service
+
+
+def _match_values(service: Kd2Service, **arguments: int) -> dict[str, object]:
+    return service.match_values(
+        "source",
+        "target",
+        "Перечисление.Виды",
+        "Перечисление.Виды",
+        arguments.get("offset", 0),
+        arguments.get("limit", 50),
+    )
+
+
+def _source_row(page: dict[str, object], name: str) -> dict[str, object]:
+    items = page["items"]
+    assert isinstance(items, list)
+    found = [row for row in items if row["source"] and row["source"]["name"] == name]
+    assert len(found) == 1
+    return found[0]
+
+
+def test_nearest_renamed_deposited_value(tmp_path: Path) -> None:
+    service = _load_values(tmp_path, [("Депонировано", "")], [("Задепонировано", "")])
+    row = _source_row(_match_values(service), "Депонировано")
+    assert row["confidence"] == "нет пары"
+    assert row["auto"] is False
+    nearest = row["nearest"]
+    assert isinstance(nearest, list)
+    assert nearest[0] == {"name": "Задепонировано", "score": 0.92, "taken": False}
+
+
+def test_nearest_taken_by_exact_name_pair(tmp_path: Path) -> None:
+    service = _load_values(
+        tmp_path,
+        [("Задепонировано", ""), ("Депонировано", "")],
+        [("Задепонировано", "")],
+    )
+    row = _source_row(_match_values(service), "Депонировано")
+    nearest = row["nearest"]
+    assert isinstance(nearest, list)
+    assert nearest[0] == {"name": "Задепонировано", "score": 0.92, "taken": True}
+
+
+def test_nearest_taken_by_synonym_pair(tmp_path: Path) -> None:
+    service = _load_values(
+        tmp_path,
+        [("СтароеИмя", "Одинаковый"), ("Депонировано", "")],
+        [("Задепонировано", "Одинаковый")],
+    )
+    page = _match_values(service)
+    items = page["items"]
+    assert isinstance(items, list)
+    synonym = next(row for row in items if row["confidence"] == "по синониму")
+    assert synonym["source"]["name"] == "СтароеИмя"
+    assert synonym["target"]["name"] == "Задепонировано"
+    row = _source_row(page, "Депонировано")
+    nearest = row["nearest"]
+    assert isinstance(nearest, list)
+    assert nearest[0] == {"name": "Задепонировано", "score": 0.92, "taken": True}
+
+
+def test_nearest_keeps_three_highest_scores(tmp_path: Path) -> None:
+    service = _load_values(
+        tmp_path,
+        [("Оплачено", "")],
+        [
+            ("Оплата", ""),
+            ("ОплаченоПолностью", ""),
+            ("Оплачен", ""),
+            ("НеОплачено", ""),
+            ("ОплаченоЧастично", ""),
+        ],
+    )
+    row = _source_row(_match_values(service), "Оплачено")
+    # Оплачен 0.933…, НеОплачено 0.888…, ОплаченоЧастично 0.666…; дальше 0.64 и 0.571…
+    assert row["nearest"] == [
+        {"name": "Оплачен", "score": 0.93, "taken": False},
+        {"name": "НеОплачено", "score": 0.89, "taken": False},
+        {"name": "ОплаченоЧастично", "score": 0.67, "taken": False},
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_nearest_equal_scores_ordered_by_name(tmp_path: Path, reverse: bool) -> None:
+    targets = [("СтатусБ", ""), ("СтатусА", ""), ("СтатусВ", "")]
+    if reverse:
+        targets = list(reversed(targets))
+    service = _load_values(tmp_path, [("Статус", "")], targets)
+    row = _source_row(_match_values(service), "Статус")
+    # SequenceMatcher: 12/13 ≈ 0.923 у всех трёх; порядок — имя без регистра, затем имя.
+    nearest = row["nearest"]
+    assert isinstance(nearest, list)
+    assert [item["name"] for item in nearest] == ["СтатусА", "СтатусБ", "СтатусВ"]
+    assert [item["score"] for item in nearest] == [0.92, 0.92, 0.92]
+
+
+def test_nearest_score_exactly_half_is_kept(tmp_path: Path) -> None:
+    # ab vs ac: SequenceMatcher(None, "ac", "ab").ratio() = 2*1/(2+2) = 0.5
+    service = _load_values(tmp_path, [("ab", "")], [("ac", "")])
+    row = _source_row(_match_values(service), "ab")
+    assert row["nearest"] == [{"name": "ac", "score": 0.5, "taken": False}]
+
+
+def test_nearest_score_just_below_half_is_dropped(tmp_path: Path) -> None:
+    # aaa vs aaabbbbbbb: 2*3/(3+10) = 6/13 ≈ 0.4615 < 0.5
+    service = _load_values(tmp_path, [("aaa", "")], [("aaabbbbbbb", "")])
+    row = _source_row(_match_values(service), "aaa")
+    assert "nearest" not in row
+
+
+def test_nearest_score_below_half_rounded_to_half_is_dropped(tmp_path: Path) -> None:
+    # 25×a vs 25×a+51×b: 2*25/(25+76) = 50/101 ≈ 0.49505 < 0.5, round(..., 2) = 0.5
+    source_name = "a" * 25
+    target_name = "a" * 25 + "b" * 51
+    service = _load_values(tmp_path, [(source_name, "")], [(target_name, "")])
+    row = _source_row(_match_values(service), source_name)
+    assert "nearest" not in row
+
+
+def test_nearest_ignores_case(tmp_path: Path) -> None:
+    service = _load_values(tmp_path, [("ОПЛАЧЕНО", "")], [("оплаченоПолностью", "")])
+    row = _source_row(_match_values(service), "ОПЛАЧЕНО")
+    # casefold: оплаченополностью vs оплачено → 2*8/(17+8) = 16/25 = 0.64
+    assert row["nearest"] == [{"name": "оплаченоПолностью", "score": 0.64, "taken": False}]
+
+
+def test_nearest_early_stop_keeps_full_ranking(tmp_path: Path) -> None:
+    """Досрочная остановка перебора не меняет ответ: сверка с полным перебором."""
+    letters = random.Random(20261221)
+    names = sorted({"".join(letters.choices("абвг", k=letters.randint(3, 12))) for _ in range(150)})
+    sources, targets = names[::3], [name for name in names if name not in names[::3]]
+    service = _load_values(
+        tmp_path, [(name, "") for name in sources], [(name, "") for name in targets]
+    )
+    page = _match_values(service, limit=200)
+    for source in sources:
+        scores = [
+            (SequenceMatcher(None, target, source, autojunk=False).ratio(), target)
+            for target in targets
+        ]
+        expected = sorted((-score, target) for score, target in scores if score >= 0.5)[:3]
+        assert _source_row(page, source).get("nearest", []) == [
+            {"name": target, "score": round(-score, 2), "taken": False}
+            for score, target in expected
+        ]
+
+
+def test_nearest_absent_when_nothing_similar(tmp_path: Path) -> None:
+    service = _load_values(tmp_path, [("Альфа", "")], [("Омега", "")])
+    row = _source_row(_match_values(service), "Альфа")
+    assert "nearest" not in row
+
+
+def test_nearest_absent_when_target_has_no_values(tmp_path: Path) -> None:
+    service = _load_values(tmp_path, [("Депонировано", "")], [])
+    row = _source_row(_match_values(service), "Депонировано")
+    assert "nearest" not in row
+
+
+def test_nearest_absent_on_paired_and_target_only_rows(tmp_path: Path) -> None:
+    service = _load_values(
+        tmp_path,
+        [("Первый", ""), ("Депонировано", "")],
+        [("Первый", ""), ("Задепонировано", "")],
+    )
+    page = _match_values(service)
+    items = page["items"]
+    assert isinstance(items, list)
+    paired = next(row for row in items if row["source"] and row["source"]["name"] == "Первый")
+    target_only = next(row for row in items if row["source"] is None)
+    unmatched = _source_row(page, "Депонировано")
+    assert "nearest" not in paired
+    assert paired == {
+        "confidence": "точно",
+        "auto": True,
+        "source": {
+            "name": "Первый",
+            "kind": "Значение",
+            "path": "Первый",
+            "synonym": "",
+            "types": [],
+        },
+        "target": {
+            "name": "Первый",
+            "kind": "Значение",
+            "path": "Первый",
+            "synonym": "",
+            "types": [],
+        },
+    }
+    assert "nearest" not in target_only
+    assert target_only == {
+        "confidence": "нет пары",
+        "auto": False,
+        "source": None,
+        "target": {
+            "name": "Задепонировано",
+            "kind": "Значение",
+            "path": "Задепонировано",
+            "synonym": "",
+            "types": [],
+        },
+    }
+    nearest = unmatched["nearest"]
+    assert isinstance(nearest, list)
+    assert nearest[0]["name"] == "Задепонировано"
+
+
+def test_nearest_absent_on_match_properties(tmp_path: Path) -> None:
+    service = Kd2Service(Settings(cache_dir=tmp_path / "cache", workspace=tmp_path / "workspace"))
+    source = StructureBuilder(service.store.path("source"))
+    target = StructureBuilder(service.store.path("target"))
+    source.add("Документ", "Ведомость", [("Реквизит", "Депонировано", "", "Строка", [])])
+    target.add("Документ", "Ведомость", [("Реквизит", "Задепонировано", "", "Строка", [])])
+    source.conn.commit()
+    target.conn.commit()
+    source.conn.close()
+    target.conn.close()
+    page = service.match_properties(
+        "source",
+        "target",
+        "Документ.Ведомость",
+        "Документ.Ведомость",
+        None,
+        0,
+        50,
+    )
+    items = page["items"]
+    assert isinstance(items, list) and items
+    assert all("nearest" not in row for row in items)
+    unmatched = next(
+        row for row in items if row["source"] and row["source"]["name"] == "Депонировано"
+    )
+    assert unmatched["confidence"] == "нет пары"

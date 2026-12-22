@@ -531,8 +531,8 @@ def _references(value: Any):
         for item in value:
             yield from _references(item)
     elif hasattr(value, "__dataclass_fields__"):
-        for field in fields(value):
-            if field.name not in {
+        for item in fields(value):
+            if item.name not in {
                 "rule",
                 "target",
                 "dispatcher",
@@ -550,7 +550,7 @@ def _references(value: Any):
                 "dispatcher_cases",
             }:
                 continue
-            yield from _references(getattr(value, field.name))
+            yield from _references(getattr(value, item.name))
 
 
 def _order_uses(model: ManagerModel, kind: str, key: str, before: ManagerModel) -> ManagerModel:

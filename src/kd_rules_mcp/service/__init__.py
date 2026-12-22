@@ -27,6 +27,7 @@ from kd_rules_mcp.service.registration_retarget import RegistrationRetargetMixin
 from kd_rules_mcp.service.review import ReviewMixin
 from kd_rules_mcp.service.rules import RulesMixin
 from kd_rules_mcp.service.structures import StructuresMixin
+from kd_rules_mcp.service.upgrade import UpgradeMixin
 
 __all__ = ["Kd2Service", "PathMap", "Settings"]
 
@@ -46,6 +47,7 @@ class Kd2Service(
     MatchingMixin,
     RulesMixin,
     ChecksMixin,
+    UpgradeMixin,
     GenerateMixin,
     ServiceBase,
 ):

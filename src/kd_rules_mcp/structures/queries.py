@@ -34,6 +34,8 @@ _STUB_TYPE_NAMES = (
 )
 
 _PLAN_CONTENT_ITEM = "ЭлементСоставаПланаОбмена"
+# Типы и квалификаторы свойства — то, что сравнивает `compare_structures`.
+_PropertyShape = tuple[tuple[str, ...], tuple[tuple[str, Any], ...]]
 _QUALIFIER_INTS = ("number_length", "number_precision", "string_length")
 _QUALIFIER_FLAGS = ("number_nonnegative", "string_fixed")
 
@@ -348,14 +350,15 @@ def compare_structures(old: sqlite3.Connection, new: sqlite3.Connection) -> Stru
     """Добавленные, удалённые и изменённые объекты, свойства и значения двух структур.
 
     Ключ объекта — `Вид.Имя`, свойства — `Вид.Имя|path|kind` (у элемента состава плана обмена
-    ещё `|тип`), значения — `Вид.Имя|name`.
+    ещё `|тип`), значения — `Вид.Имя|name`. Если один ключ в двух структурах означает свойства
+    разных родителей (реквизит одноимённых табличной части и набора движений документа), к нему
+    с обеих сторон добавлен вид родителя: `Вид.Имя|path|kind|ТабличнаяЧасть`.
     Свойство изменено, если у того же ключа различаются набор типов или квалификаторы.
     """
     _prepare(old)
     _prepare(new)
     added_objects, removed_objects = _set_diff(_object_keys(old), _object_keys(new))
-    old_properties = _property_index(old)
-    new_properties = _property_index(new)
+    old_properties, new_properties = _named_properties(_property_index(old), _property_index(new))
     added_properties, removed_properties = _set_diff(set(old_properties), set(new_properties))
     added_values, removed_values = _set_diff(_value_keys(old), _value_keys(new))
     return StructureDiff(
@@ -594,8 +597,8 @@ def _value_keys(conn: sqlite3.Connection) -> set[str]:
 
 def _property_index(
     conn: sqlite3.Connection,
-) -> dict[str, tuple[tuple[str, ...], tuple[tuple[str, Any], ...]]]:
-    """Ключ свойства → (типы, квалификаторы). Наборы типов читаются один раз."""
+) -> dict[tuple[str, str], _PropertyShape]:
+    """(Ключ, вид родителя) → (типы, квалификаторы). Наборы типов читаются один раз."""
     type_sets: dict[int, tuple[str, ...]] = {}
     for row in conn.execute("SELECT id, types FROM type_sets"):
         raw = row["types"]
@@ -603,11 +606,12 @@ def _property_index(
     sql = (
         "SELECT o.kind AS object_kind, o.name AS object_name, p.path, p.kind AS property_kind, "
         "p.type_set_id, p.number_length, p.number_precision, p.number_nonnegative, "
-        "p.string_length, p.string_fixed, p.date_parts "
+        "p.string_length, p.string_fixed, p.date_parts, COALESCE(parent.kind, '') AS parent_kind "
         "FROM properties AS p JOIN objects AS o ON o.id = p.object_id "
+        "LEFT JOIN properties AS parent ON parent.id = p.parent_id "
         f"WHERE {_real_where('o')}"
     )
-    index: dict[str, tuple[tuple[str, ...], tuple[tuple[str, Any], ...]]] = {}
+    index: dict[tuple[str, str], _PropertyShape] = {}
     for row in conn.execute(sql, _STUB_TYPE_NAMES):
         key = f"{row['object_kind']}.{row['object_name']}|{row['path']}|{row['property_kind']}"
         set_id = row["type_set_id"]
@@ -617,8 +621,30 @@ def _property_index(
             # (документ и регистр `ВыработкаМатериалов`): тип — часть ключа.
             # Неразрешённый тип (последовательность) — «?»: его GUID у MD83Exp случаен.
             key += "|" + ("\n".join(types) or "?")
-        index[key] = (types, _qualifier_signature(row))
+        index[key, str(row["parent_kind"])] = (types, _qualifier_signature(row))
     return index
+
+
+def _named_properties(
+    *indexes: dict[tuple[str, str], _PropertyShape],
+) -> tuple[dict[str, _PropertyShape], ...]:
+    """Индексы с ключами ответа: вид родителя — только у ключа, который без него неоднозначен.
+
+    Неоднозначность считается по всем структурам сразу: иначе после удаления одного из двух
+    свойств ключ второго сменился бы, а перенос свойства между табличной частью и набором
+    движений остался бы незамеченным.
+    """
+    parents: dict[str, set[str]] = {}
+    for index in indexes:
+        for key, parent_kind in index:
+            parents.setdefault(key, set()).add(parent_kind)
+    return tuple(
+        {
+            f"{key}|{parent_kind}" if len(parents[key]) > 1 else key: shape
+            for (key, parent_kind), shape in index.items()
+        }
+        for index in indexes
+    )
 
 
 def _set_diff(old: set[str], new: set[str]) -> tuple[list[str], list[str]]:
@@ -626,8 +652,8 @@ def _set_diff(old: set[str], new: set[str]) -> tuple[list[str], list[str]]:
 
 
 def _changed_properties(
-    old: dict[str, tuple[tuple[str, ...], tuple[tuple[str, Any], ...]]],
-    new: dict[str, tuple[tuple[str, ...], tuple[tuple[str, Any], ...]]],
+    old: dict[str, _PropertyShape],
+    new: dict[str, _PropertyShape],
 ) -> list[dict[str, Any]]:
     changed: list[dict[str, Any]] = []
     for key in sorted(old.keys() & new.keys()):

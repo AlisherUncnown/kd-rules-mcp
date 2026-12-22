@@ -4,6 +4,7 @@ from typing import Any
 
 from kd_rules_mcp.authoring.candidates import (
     Confidence,
+    nearest_values,
     object_candidates_report,
     property_candidates,
     value_candidates,
@@ -16,6 +17,7 @@ from kd_rules_mcp.service.views import (
     filter_confidence,
     flatten,
     mentions,
+    nearest_row,
     object_row,
     require_found,
     slice_rows,
@@ -121,7 +123,15 @@ class MatchingMixin(ServiceBase):
             self._structure(target_structure) as target,
         ):
             found = require_found(value_candidates(source, target, source_object, target_object))
-        return slice_rows([candidate_row(item, "") for item in found], offset, limit)
+        page = slice_rows([candidate_row(item, "") for item in found], offset, limit)
+        # Подсказка дорогая, поэтому считается только для строк страницы.
+        unpaired = [row for row in page["items"] if row["source"] and not row["target"]]
+        nearest = nearest_values([row["source"]["name"] for row in unpaired], found)
+        for row in unpaired:
+            hints = nearest.get(row["source"]["name"])
+            if hints:
+                row["nearest"] = [nearest_row(item) for item in hints]
+        return page
 
 
 def _pks_coverage(rules: ExchangeRules, code: str) -> dict[tuple[str, str], list[str]]:

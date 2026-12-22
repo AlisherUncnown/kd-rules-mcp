@@ -9,7 +9,7 @@
 Если каталога `publish/` нет (скрипт запущен в самой открытой копии), публиковать нечего.
 
 Запуск: `uv run python scripts/publish.py -m "сообщение" [--target КАТАЛОГ] [--push] [--no-checks]`;
-каталог по умолчанию — `KD2_PUBLISH_DIR` или соседний `kd-rules-mcp-public`.
+каталог по умолчанию — `KD2_PUBLISH_DIR` или вложенный `kd-rules-mcp-public`.
 
 Вложение к релизу: `uv run python scripts/publish.py --attach-cfe vX.Y.Z [--cfe ФАЙЛ]
 [--target КАТАЛОГ]` прикладывает собранное расширение (по умолчанию
@@ -172,7 +172,7 @@ def _attach_cfe(tag: str, cfe: Path, target: Path) -> None:
 
 def _default_target() -> Path:
     configured = os.environ.get("KD2_PUBLISH_DIR")
-    return Path(configured) if configured else ROOT.parent / "kd-rules-mcp-public"
+    return Path(configured) if configured else ROOT / "kd-rules-mcp-public"
 
 
 def _published_files() -> list[str]:

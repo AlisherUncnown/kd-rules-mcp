@@ -12,6 +12,7 @@ import httpx2 as httpx
 import pytest
 from mcp import Client
 
+from kd_rules_mcp.authoring.candidates import Candidate, NearestValue, nearest_values
 from kd_rules_mcp.errors import DuplicateRuleError, Kd2Error, RuleNotFoundError
 from kd_rules_mcp.kd2.model import ExchangeRules
 from kd_rules_mcp.kd2.rules_io import load_registration_rules
@@ -222,6 +223,7 @@ EXPECTED_TOOLS = {
     "pko_create_many",
     "rules_validate",
     "rules_diff",
+    "rules_upgrade_check",
     "handlers_export",
     "handlers_locate",
     "rules_trace",
@@ -1659,3 +1661,139 @@ async def test_upload_link_put_then_rules_open(service: Kd2Service) -> None:
         opened = await _call(client, "rules_open", path=link["path"])
     assert opened["kind"] == "exchange"
     assert opened["counts"]["pko"] > 0
+
+
+def _load_nearest_structures(
+    service: Kd2Service,
+    source_values: list[tuple[str, str]],
+    target_values: list[tuple[str, str]],
+) -> None:
+    for structure, values in (("source", source_values), ("target", target_values)):
+        builder = StructureBuilder(service.store.path(structure))
+        builder.add("Перечисление", "Виды", values=values)
+        builder.conn.commit()
+        builder.conn.close()
+
+
+async def test_match_values_nearest_row_shape(service: Kd2Service) -> None:
+    _load_nearest_structures(service, [("Депонировано", "")], [("Задепонировано", "")])
+    async with Client(create_server(service)) as client:
+        page = await _call(
+            client,
+            "match_values",
+            source_structure="source",
+            target_structure="target",
+            source_object="Перечисление.Виды",
+            target_object="Перечисление.Виды",
+        )
+    unmatched = next(
+        row for row in page["items"] if row["source"] and row["source"]["name"] == "Депонировано"
+    )
+    assert unmatched == {
+        "confidence": "нет пары",
+        "auto": False,
+        "source": {
+            "name": "Депонировано",
+            "kind": "Значение",
+            "path": "Депонировано",
+            "synonym": "",
+            "types": [],
+        },
+        "target": None,
+        "nearest": [{"name": "Задепонировано", "score": 0.92, "taken": False}],
+    }
+    assert page["total"] == 2
+    assert page["offset"] == 0
+    assert page["limit"] == 50
+    assert page["has_more"] is False
+
+
+async def test_match_values_nearest_from_other_page_marks_taken(service: Kd2Service) -> None:
+    _load_nearest_structures(
+        service,
+        [("Задепонировано", ""), ("Депонировано", "")],
+        [("Задепонировано", ""), ("Прочее", "")],
+    )
+    async with Client(create_server(service)) as client:
+        full = await _call(
+            client,
+            "match_values",
+            source_structure="source",
+            target_structure="target",
+            source_object="Перечисление.Виды",
+            target_object="Перечисление.Виды",
+        )
+        offset = next(
+            index
+            for index, row in enumerate(full["items"])
+            if row["source"] and row["source"]["name"] == "Депонировано"
+        )
+        page = await _call(
+            client,
+            "match_values",
+            source_structure="source",
+            target_structure="target",
+            source_object="Перечисление.Виды",
+            target_object="Перечисление.Виды",
+            offset=offset,
+            limit=1,
+        )
+    assert page["offset"] == offset
+    assert page["limit"] == 1
+    assert page["total"] == full["total"]
+    assert page["has_more"] is (offset + 1 < full["total"])
+    [row] = page["items"]
+    assert row["source"]["name"] == "Депонировано"
+    # Задепонировано стоит на предыдущей странице и уже занято парой по имени.
+    assert row["nearest"] == [{"name": "Задепонировано", "score": 0.92, "taken": True}]
+    first = full["items"][0]
+    assert first["target"]["name"] == "Задепонировано"
+    assert first["source"]["name"] == "Задепонировано"
+
+
+async def test_match_values_nearest_scores_only_page_rows(
+    service: Kd2Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_values = [(f"Источник{index}", "") for index in range(12)]
+    target_values = [(f"Приёмник{index}", "") for index in range(12)]
+    target_values[0] = ("Источник0Похожий", "")
+    _load_nearest_structures(service, source_values, target_values)
+    seen: list[str] = []
+
+    def counted(
+        source_names: list[str], candidates: list[Candidate]
+    ) -> dict[str, tuple[NearestValue, ...]]:
+        seen.extend(source_names)
+        return nearest_values(source_names, candidates)
+
+    monkeypatch.setattr("kd_rules_mcp.service.matching.nearest_values", counted)
+    async with Client(create_server(service)) as client:
+        full = await _call(
+            client,
+            "match_values",
+            source_structure="source",
+            target_structure="target",
+            source_object="Перечисление.Виды",
+            target_object="Перечисление.Виды",
+            limit=200,
+        )
+        seen.clear()
+        offset = next(
+            index
+            for index, row in enumerate(full["items"])
+            if row["source"] and row["target"] is None
+        )
+        page_source = full["items"][offset]["source"]["name"]
+        page = await _call(
+            client,
+            "match_values",
+            source_structure="source",
+            target_structure="target",
+            source_object="Перечисление.Виды",
+            target_object="Перечисление.Виды",
+            offset=offset,
+            limit=1,
+        )
+    assert page["limit"] == 1
+    assert page["items"][0]["source"]["name"] == page_source
+    assert seen == [page_source]

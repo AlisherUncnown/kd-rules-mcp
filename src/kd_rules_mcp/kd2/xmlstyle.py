@@ -10,9 +10,16 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from kd_rules_mcp.errors import RulesFormatError
+
 BOM = b"\xef\xbb\xbf"
 _DECLARATION = re.compile(rb"^<\?xml[^>]*\?>")
 _INDENT = re.compile(rb"\n([ \t]+)<")
+# Всё вне производства Char спецификации XML 1.0. Платформа считает недопустимыми те же управляющие
+# символы и суррогаты (БСП 3.1, ОбщегоНазначенияКлиентСервер:2329-2341); U+FFFE и U+FFFF там не
+# названы, но файл с ними не читает ни один строгий разбор XML, в том числе наш.
+_FORBIDDEN = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +55,40 @@ def detect_style(raw: bytes) -> XmlStyle:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ForbiddenCharacter:
+    """Первый символ текста, которого не может быть в XML 1.0: код и место (с 1)."""
+
+    code: int
+    line: int
+    column: int
+
+    def __str__(self) -> str:
+        return (
+            f"символ U+{self.code:04X} (строка {self.line}, позиция {self.column}) недопустим в XML"
+        )
+
+
+def forbidden_character(text: str) -> ForbiddenCharacter | None:
+    """Первый запрещённый в XML 1.0 символ или None. Текст не чистится: решает вызывающий."""
+    found = _FORBIDDEN.search(text)
+    if found is None:
+        return None
+    lines = _LINE_BREAK.split(text[: found.start()])
+    return ForbiddenCharacter(ord(found.group()), len(lines), len(lines[-1]) + 1)
+
+
+def visible_text(text: str) -> str:
+    """Текст для сообщения об ошибке: запрещённые в XML символы — кодами `<U+0001>`."""
+    return _FORBIDDEN.sub(lambda found: f"<U+{ord(found.group()):04X}>", text)
+
+
+def _reject_forbidden(value: str, where: str) -> None:
+    found = forbidden_character(value)
+    if found is not None:
+        raise RulesFormatError(f"Правила не записаны: {where} — {found}")
+
+
 def escape_text(value: str) -> str:
     """Экранирование текста элемента, как у `ЗаписьXML.ЗаписатьТекст`."""
     value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -61,7 +102,10 @@ def escape_attr(value: str) -> str:
 
 
 class XmlWriter:
-    """Построчная запись XML с отступами по стилю."""
+    """Построчная запись XML с отступами по стилю.
+
+    Символ, запрещённый в XML, — `RulesFormatError` с тегом: файл с ним нельзя прочитать обратно.
+    """
 
     def __init__(self, style: XmlStyle) -> None:
         self.style = style
@@ -69,6 +113,8 @@ class XmlWriter:
         self._depth = 0
 
     def _open_tag(self, tag: str, attrs: list[tuple[str, str]]) -> str:
+        for name, value in attrs:
+            _reject_forbidden(value, f"тег «{tag}», атрибут «{name}»")
         rendered = "".join(f' {name}="{escape_attr(value)}"' for name, value in attrs)
         return f"<{tag}{rendered}"
 
@@ -79,6 +125,7 @@ class XmlWriter:
         """Элемент без дочерних элементов: с текстом или пустой `<Тег/>`."""
         head = self._open_tag(tag, attrs)
         if text:
+            _reject_forbidden(text, f"тег «{tag}»")
             body = escape_text(text).replace("\n", self.style.newline)
             self._line(f"{head}>{body}</{tag}>")
         else:
@@ -86,6 +133,7 @@ class XmlWriter:
 
     def text_line(self, text: str) -> None:
         """Текст между элементами отдельной строкой на уровне соседних элементов."""
+        _reject_forbidden(text, "текст между элементами")
         self._line(escape_text(text).replace("\n", self.style.newline))
 
     def start(self, tag: str, attrs: list[tuple[str, str]]) -> None:
