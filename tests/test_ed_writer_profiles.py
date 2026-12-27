@@ -14,6 +14,7 @@ from kd_rules_mcp.authoring.ed.manager_operations import (
 )
 from kd_rules_mcp.ed.executor_profile import (
     BSP_3_1_12_XDTO,
+    PROFILES,
     detect_profile,
     detect_profile_text,
     executor_fingerprint,
@@ -320,3 +321,36 @@ def test_new_manager_and_missing_samples_use_default_templates():
     invalid = replace(model, module_styles=(EntityStyle("pko", "send", indent="bad"),))
     with pytest.raises(ValueError, match="стиль"):
         validate_model(invalid)
+
+
+def test_both_bsp_builds_are_registered_with_the_same_contracts():
+    old, new = PROFILES
+    assert (old.profile_id, new.profile_id) == ("bsp-3.1.12-xdto", "bsp-3.1.12.381-xdto")
+    assert (old.contracts, old.columns, old.events) == (new.contracts, new.columns, new.events)
+    assert not new.runtime_verified
+    changed = [
+        a.name for a, b in zip(old.modules, new.modules, strict=True) if a.sha256 != b.sha256
+    ]
+    assert changed == [
+        "ОбменДаннымиXDTOСервер",
+        "КонвертацияОбъектноСервер",
+        "КонвертацияОбъектноСлужебный",
+    ]
+
+
+def test_mismatches_come_from_the_closest_build_only():
+    _, texts, profile = verified_detection()
+    other = replace(
+        profile,
+        profile_id="other",
+        modules=tuple(replace(m, sha256="0" * 64) for m in profile.modules),
+    )
+    name = profile.modules[0].name
+    changed = dict(texts, **{name: texts[name] + "// правка\n"})
+    for profiles in ((other, profile), (profile, other)):
+        assert detect_profile_text(texts, profiles=profiles).profile == profile
+        result = detect_profile_text(changed, profiles=profiles)
+        assert result.profile is None and not result.verified
+        assert [(m.module, m.expected) for m in result.mismatches] == [
+            (name, profile.modules[0].sha256)
+        ]

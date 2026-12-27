@@ -1,9 +1,17 @@
 """Правила регистрации и черновик правил корреспондента."""
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from kd_rules_mcp.authoring.correspondent import mirror_rules
+from kd_rules_mcp.authoring.handlers_extension import (
+    DEFAULT_PREFIX,
+    INSTRUCTION,
+    build_handlers_extension,
+    read_handlers_host,
+    write_handlers_kit,
+)
 from kd_rules_mcp.authoring.registration import (
     build_registration_rules,
     loss_warning,
@@ -16,10 +24,86 @@ from kd_rules_mcp.errors import Kd2Error
 from kd_rules_mcp.kd2.model import RegistrationRules
 from kd_rules_mcp.service.base import ServiceBase
 from kd_rules_mcp.service.views import clip, page_limit, registration_object
+from kd_rules_mcp.structures.db import read_meta
+from kd_rules_mcp.structures.handler_modules import ABSENT, MODULE, TEXT, HandlerModules
+from kd_rules_mcp.validation.exchange_plan import resolve_plan_name
+
+
+def _require_module_mode(structure_id: str, modules: HandlerModules | None) -> None:
+    """Расширение имеет смысл только там, где БСП исполняет обработки конфигурации."""
+    if modules is not None and modules.mode == MODULE:
+        return
+    if modules is None:
+        reason = "структура собрана не из XML-выгрузки: способ исполнения обработчиков неизвестен"
+    elif modules.mode == TEXT:
+        reason = "база исполняет обработчики из файла правил: расширение не нужно"
+    elif modules.mode == ABSENT:
+        reason = "в конфигурации нет исполнителя правил КД 2"
+    else:
+        reason = (
+            "способ исполнения обработчиков не опознан: исполнитель или выбор обработки изменён в "
+            "конфигурации или расширении"
+        )
+    raise Kd2Error(f"Структура «{structure_id}»: {reason}")
 
 
 class GenerateMixin(ServiceBase):
-    """registration_build и correspondent_draft."""
+    """registration_build, handlers_extension_build и correspondent_draft."""
+
+    def handlers_extension_build(
+        self,
+        project_id: str,
+        structure_id: str,
+        folder: str,
+        correspondent_project_id: str | None = None,
+        exchange_plan: str | None = None,
+        prefix: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            exchange = self._exchange(project_id)
+            correspondent = (
+                self._exchange(correspondent_project_id) if correspondent_project_id else None
+            )
+            with self._structure(structure_id) as conn:
+                meta = read_meta(conn)
+                _require_module_mode(structure_id, HandlerModules.load(meta))
+                source = self.workspace.get(project_id).source_path
+                asked = (exchange_plan or "").strip().removeprefix("ПланОбмена.") or None
+                plan = resolve_plan_name(conn, asked, source.parts if source else ())
+            if plan is None:
+                raise Kd2Error(
+                    f"План обмена «{asked}» в структуре «{structure_id}» не найден"
+                    if asked
+                    else "План обмена этих правил не определён: передайте exchange_plan"
+                )
+            kit = build_handlers_extension(
+                read_handlers_host(Path(meta["source_path"])),
+                plan,
+                exchange,
+                correspondent,
+                prefix=prefix or DEFAULT_PREFIX,
+            )
+            out_dir = self._writable(folder)
+            write_handlers_kit(kit, out_dir, overwrite=overwrite)
+        return {
+            "folder": self._host(out_dir),
+            "instruction": self._host(out_dir / INSTRUCTION),
+            "extension": kit.extension_name,
+            "version": kit.version,
+            "exchange_plan": plan,
+            "processors": [
+                {
+                    "direction": side.direction,
+                    "name": side.processor,
+                    "replaces": side.default if side.intercepted else None,
+                    "handlers": len(side.handlers),
+                }
+                for side in kit.sides
+            ],
+            "algorithms": kit.algorithms,
+            "warnings": kit.warnings,
+        }
 
     def registration_build(
         self,

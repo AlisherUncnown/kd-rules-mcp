@@ -114,6 +114,7 @@ META_KEYS = (
     "config_synonym",
     "config_version",
     "extensions",  # JSON-список наложенных расширений
+    "kd2_handlers",  # JSON: кто исполняет обработчики КД 2 (handler_modules); нет — не читалось
     "counts",  # JSON: objects / properties / values / type_sets / unresolved_types
     "elapsed_s",
 )

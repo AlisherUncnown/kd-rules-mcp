@@ -19,7 +19,7 @@ from pathlib import Path
 from types import ModuleType
 
 from kd_rules_mcp.errors import Kd2Error, StructureNotFoundError
-from kd_rules_mcp.structures import db, md83exp, xmlbuild, xmldump
+from kd_rules_mcp.structures import db, handler_modules, md83exp, xmlbuild, xmldump
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _CHUNK = 1 << 20
@@ -34,7 +34,7 @@ def _code_version(*modules: ModuleType) -> str:
 
 
 LOADER_VERSION = _code_version(db, md83exp)
-BUILDER_VERSION = _code_version(db, xmldump, xmlbuild)
+BUILDER_VERSION = _code_version(db, xmldump, xmlbuild, handler_modules)
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +242,7 @@ class StructureStore:
         started = time.monotonic()
         dumps = [xmldump.read_dump(root) for root in roots]
         metadata = xmlbuild.Metadata(dumps[0], dumps[1:])
+        handlers = handler_modules.read_handler_modules(roots)
 
         reports: list[xmlbuild.BuildReport] = []
 
@@ -250,6 +251,7 @@ class StructureStore:
             reports.append(report)
             return expected | {
                 "source_path": str(main),
+                handler_modules.META_KEY: handlers.dump(),
                 "config_name": report.config_name,
                 "config_synonym": report.config_synonym,
                 "config_version": report.config_version,

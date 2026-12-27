@@ -128,6 +128,12 @@ from kd_rules_mcp.validation.call_graph import (
     _Text,
     build_call_graph,
 )
+from kd_rules_mcp.validation.handler_modules import (
+    TARGET,
+    check_handler_modules,
+    event_side,
+    executes_modules,
+)
 from kd_rules_mcp.validation.handlers import EVENT_AREAS
 from kd_rules_mcp.validation.report import ValidationReport
 from kd_rules_mcp.validation.structure import (
@@ -265,8 +271,18 @@ def check_exchange_plan(
     _check_export_key(report, rules, algorithms)
     _check_attached(report, rules)
     _check_object_params(report, rules)
-    _check_pvd_rule_variable(report, rules)
-    _check_common_procedures(report, rules)
+    if not executes_modules(source):
+        _check_pvd_rule_variable(report, rules)
+    _check_common_procedures(report, rules, executes_modules(source), executes_modules(target))
+    report.extend(
+        check_handler_modules(
+            rules,
+            source,
+            target,
+            enabled_handlers(rules),
+            lambda side: resolve_plan_name(side, plan_name, plan_hints),
+        )
+    )
     _check_incoming(report, rules, algorithms, graph)
     return report
 
@@ -294,26 +310,31 @@ def _rules_plan_content(
     план обмена — берётся он. Несколько планов без имени или план не найден —
     состав неизвестен.
     """
-    if source is None:
-        return None
-    name = (plan_name or "").strip()
-    if not name:
-        names = _exchange_plan_names(source)
-        if len(names) != 1:
-            # Живые правила лежат в папке с именем плана (`…/ПравилаОбмена/<план>/`): каталог
-            # пути, равный имени ровно одного плана структуры, называет план.
-            named = [item for item in names if item in plan_hints]
-            if len(named) != 1:
-                return None
-            names = named
-        name = names[0]
-    if not _exchange_plan_exists(source, name):
+    name = resolve_plan_name(source, plan_name, plan_hints) if source is not None else None
+    if source is None or name is None:
         return None
     factory = source.row_factory
     try:
         return exchange_plan_autoregistration(source, name)
     finally:
         source.row_factory = factory
+
+
+def resolve_plan_name(
+    connection: sqlite3.Connection, plan_name: str | None, plan_hints: Sequence[str]
+) -> str | None:
+    """Имя плана обмена этих правил в структуре; план не определён или его там нет — `None`."""
+    name = (plan_name or "").strip()
+    if not name:
+        names = _exchange_plan_names(connection)
+        if len(names) != 1:
+            # Живые правила лежат в папке с именем плана (`…/ПравилаОбмена/<план>/`): каталог
+            # пути, равный имени ровно одного плана структуры, называет план.
+            names = [item for item in names if item in plan_hints]
+            if len(names) != 1:
+                return None
+        name = names[0]
+    return name if _exchange_plan_exists(connection, name) else None
 
 
 def _exchange_plan_names(connection: sqlite3.Connection) -> list[str]:
@@ -1224,6 +1245,8 @@ def _check_pvd_rule_variable(report: ValidationReport, rules: ExchangeRules) -> 
     `ВыполнитьВыгрузкуЗарегистрированныхДанных` (БСП:18170) держит правило в
     `ПравилоВыгрузкиДанных` (БСП:18317, 18389, 18495). `ВыгрузитьДанныеПоПравилу(Правило)`
     (БСП:1405) в конфигурации не вызывается. Своё присваивание в обработчике снимает замечание.
+    Для базы, которая исполняет процедуры своих обработок, не вызывается: там `Правило` —
+    параметр процедуры, исполнитель передаёт в него правило (БСП381:17493, 17439, 17581).
     """
     for pvd in rules.pvd():
         if _disabled(pvd):
@@ -1244,15 +1267,32 @@ def _check_pvd_rule_variable(report: ValidationReport, rules: ExchangeRules) -> 
                 )
 
 
-def _check_common_procedures(report: ValidationReport, rules: ExchangeRules) -> None:
+def _check_common_procedures(
+    report: ValidationReport,
+    rules: ExchangeRules,
+    source_modules: bool = False,
+    target_modules: bool = False,
+) -> None:
     """`ОбщиеПроцедурыФункции`: переменная отладочного модуля КД, у исполнителя БСП её нет.
 
     Глобальный контекст БСП — переменные модуля (БСП:24–224) и реквизиты обработки, их заводит
     `ИнициализацияРеквизитовИМодульныхПеременных` (БСП:14647–14668); этого имени там нет.
     Присваивание в любом включённом тексте правил снимает все замечания.
+
+    `source_modules`, `target_modules` — эта сторона исполняет процедуры своих обработок: там
+    переменная есть, её заполняет `Конструктор` (модуль, который пишет КД). Сторону алгоритма
+    даёт `ИспользуетсяПриЗагрузке`.
     """
     found: list[tuple[str, str]] = []
+    loaded = {
+        rule_address(item)
+        for item in rules.algorithms()
+        if item.attrs.get("ИспользуетсяПриЗагрузке") is True
+    }
     for address, event, text in _iter_handler_code(rules):
+        side = TARGET if address in loaded else event_side(address, event)
+        if target_modules if side == TARGET else source_modules:
+            continue
         if "общиепроцедурыфункции" not in text.casefold():
             continue
         used, assigned = _bare_name_uses(bsl_code(text), _COMMON_NAME)
@@ -1346,6 +1386,11 @@ def _processor_names(rules: ExchangeRules) -> dict[str, str]:
         if name:
             found.setdefault(name.casefold(), name)
     return found
+
+
+def enabled_handlers(rules: ExchangeRules) -> set[tuple[str, str]]:
+    """Адрес и событие обработчиков включённых правил и алгоритмов."""
+    return {(address, event) for address, event, _text in _iter_handler_code(rules)}
 
 
 def _iter_handler_code(rules: ExchangeRules) -> Iterator[tuple[str, str, str]]:

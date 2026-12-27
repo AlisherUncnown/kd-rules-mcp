@@ -214,6 +214,10 @@ TOOL_EFFECTS: dict[str, tuple[str, str]] = {
     "rules_diff": ("read", ""),
     "rules_upgrade_check": ("read", ""),
     "handlers_export": ("project", "folder inside a project rules_dir; otherwise workspace"),
+    "handlers_extension_build": (
+        "project",
+        "folder inside a project rules_dir; otherwise workspace",
+    ),
     "handlers_locate": ("read", ""),
     "rules_trace": ("read", ""),
     "handlers_queries": ("read", ""),
@@ -228,6 +232,10 @@ TOOL_EFFECTS: dict[str, tuple[str, str]] = {
     "live_base_check": ("workspace", _LIVE_LOG),
     "live_status": ("workspace", _LIVE_LOG),
     "live_format_support": ("workspace", _LIVE_LOG),
+    "live_data_compare": (
+        "workspace",
+        "protocol and full report with base data in workspace/.live",
+    ),
     "live_rules_dump": (
         "workspace",
         "rules files in workspace/.live; open=true also opens projects",
@@ -277,6 +285,7 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "rules_save",
         "rules_pack",
         "handlers_export",
+        "handlers_extension_build",
         "registration_build",
         "registration_retarget",
         "ed_close",
@@ -543,6 +552,44 @@ def create_server(service: Kd2Service) -> MCPServer:
         settings received, send/receive rows."""
         return await call(
             service.live_format_support, base, plan, node, format_object, version, offset, limit
+        )
+
+    @server.tool()
+    async def live_data_compare(
+        source: Annotated[str, Field(description="Source sandbox project.base")],
+        target: Annotated[str, Field(description="Target sandbox project.base")],
+        source_query: Annotated[str | None, Field(description="1C query")] = None,
+        target_query: Annotated[str | None, Field(description="Same aliases")] = None,
+        key: Annotated[list[str] | None, Field(description="Key aliases")] = None,
+        fields: Annotated[list[str] | None, Field(description="Default: all other")] = None,
+        params: Annotated[
+            dict[str, Any] | None, Field(description="Scalar, {type, value} or list")
+        ] = None,
+        rules_id: Annotated[str | None, Field(description="Instead of queries")] = None,
+        pko: Annotated[str | None, Field(description="ПКО code")] = None,
+        source_where: Annotated[str | None, Field(description="Condition on Т")] = None,
+        target_where: Annotated[str | None, Field(description="Condition on Т")] = None,
+        max_rows: Annotated[int, Field(description="Per side, up to 20000")] = 5000,
+        limit: Annotated[int, Field(description="Rows shown per section 1..200")] = 20,
+    ) -> dict[str, Any]:
+        """Compare data of two sandboxes by key after an exchange: missing, extra, duplicate,
+        different. Queries, or rules_id+pko for header properties. Only verdict=match means
+        proven equality. Full report: report_path."""
+        return await call(
+            service.live_data_compare,
+            source,
+            target,
+            source_query,
+            target_query,
+            key,
+            fields,
+            params,
+            rules_id,
+            pko,
+            source_where,
+            target_where,
+            max_rows,
+            limit,
         )
 
     @server.tool()
@@ -1382,6 +1429,35 @@ def create_server(service: Kd2Service) -> MCPServer:
         """Export BSL wrappers for a separate syntax checker. Map reported lines back to rules
         with handlers_locate."""
         return await call(service.handlers_export, project_id, folder, limit)
+
+    @server.tool()
+    async def handlers_extension_build(
+        project_id: ProjectId,
+        structure_id: Annotated[
+            str, Field(description="Structure of the base that runs the handlers, from XML dump")
+        ],
+        folder: Annotated[str, Field(description="Kit directory in workspace/rules_dir")],
+        correspondent_project_id: Annotated[
+            str | None, Field(description="Correspondent rules project: import handlers")
+        ] = None,
+        exchange_plan: Annotated[
+            str | None, Field(description="Plan name; default from rules path")
+        ] = None,
+        prefix: Annotated[str | None, Field(description="Name prefix, default кд2о_")] = None,
+        overwrite: Annotated[bool, Field(description="Replace a previous kit")] = False,
+    ) -> dict[str, Any]:
+        """Build extension sources that make a BSP running processor modules (handlers.module_*)
+        execute handlers from these rules. A human installs the kit."""
+        return await call(
+            service.handlers_extension_build,
+            project_id,
+            structure_id,
+            folder,
+            correspondent_project_id,
+            exchange_plan,
+            prefix,
+            overwrite,
+        )
 
     @server.tool()
     async def handlers_locate(

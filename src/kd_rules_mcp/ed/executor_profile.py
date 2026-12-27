@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -490,7 +490,39 @@ BSP_3_1_12_XDTO = ExecutorCapabilities(
     "reference/kd3-cfg/DataProcessors/ВыгрузкаМодуля/Ext/ObjectModule.bsl:2251,2253,2730; "
     "XDTO:ЗаполнитьПравилаКонвертацииОбъектовИзМодуляОбмена:4716–4728",
 )
-PROFILES = (BSP_3_1_12_XDTO,)
+# Сборка БСП 3.1.12.381 (предыдущая — 3.1.12.323). Контракты, колонки и вызовы событий те же:
+# процедуры, на которые ссылаются доказательства профиля, сверены по тексту обеих сборок, номера
+# строк в `evidence` — сборки 323. Тексты совпадают, кроме четырёх процедур, и в них изменены не
+# те строки, на которых держится профиль (`XDTO381:N`, `Служебный381:N` — строки сборки 381):
+# - XDTO:ВыгрузкаОбъектаВыборки — ссылка, уже выгруженная в этом сеансе, второй раз не
+#   выгружается (XDTO381:777–791); ветка «ОчисткаДанных» прежняя;
+# - XDTO:СтруктураОбъектаXDTOВДанныеИБ — документ, который не проводится, попадает в отложенную
+#   запись (XDTO381:2095–2099);
+# - Служебный:ЗначениеСложногоСвойстваБезУникальногоИдентификатора — ПКО свойства берётся и
+#   строкой таблицы, без ПКО возвращается `Неопределено` (Служебный381:2322–2338);
+# - Служебный:ПередЗаписьюПолученныхДанных — после вызова обработчика иначе решается, нужно ли
+#   подтверждение загрузки (Служебный381:3470–3502).
+# Живым обменом эта сборка не проверялась: `runtime_verified` пуст.
+_MODULES_381 = {
+    EXECUTOR_MODULE: "ba41f9680c6012d5b441415e186dde946fc672c335ab82a05c48a0496c23b694",
+    "КонвертацияОбъектноСервер": (
+        "a506d58b26ae94465e5be1404b898f117033b6591fddc44516ced5a3e6ab4538"
+    ),
+    "КонвертацияОбъектноСлужебный": (
+        "c9b07c42b4c1f2f42d646f38d226ba777ac55222e7d5f8154c31833433f3e4e7"
+    ),
+}
+BSP_3_1_12_381_XDTO = replace(
+    BSP_3_1_12_XDTO,
+    profile_id="bsp-3.1.12.381-xdto",
+    modules=tuple(
+        replace(module, sha256=_MODULES_381.get(module.name, module.sha256), raw_sha256="")
+        for module in _MODULES
+    ),
+    runtime_verified=(),
+    runtime_evidence="",
+)
+PROFILES = (BSP_3_1_12_XDTO, BSP_3_1_12_381_XDTO)
 
 
 def detect_profile_text(
@@ -514,9 +546,9 @@ def detect_profile_text(
             (ProfileMismatch(EXECUTOR_MODULE, "unknown_profile", requested_profile or ""),),
             requested_profile,
         )
-    failures = []
+    failures: list[ProfileMismatch] | None = None
     for profile in candidates:
-        mismatches = []
+        mismatches: list[ProfileMismatch] = []
         for module in profile.modules:
             text = modules.get(module.name)
             if text is None:
@@ -538,9 +570,12 @@ def detect_profile_text(
                     mismatches.append(ProfileMismatch(module.name, "missing_procedure", name))
         if not mismatches:
             return ProfileDetection(profile, True, observations, (), requested_profile)
-        failures.extend(mismatches)
+        # Отличия показываем от самого похожего профиля: списки по всем сборкам сразу читались
+        # бы как одно большое расхождение. Сам профиль при этом не выбирается.
+        if failures is None or len(mismatches) < len(failures):
+            failures = mismatches
     selected = candidates[0] if requested_profile is not None else None
-    return ProfileDetection(selected, False, observations, tuple(failures), requested_profile)
+    return ProfileDetection(selected, False, observations, tuple(failures or ()), requested_profile)
 
 
 def detect_profile(

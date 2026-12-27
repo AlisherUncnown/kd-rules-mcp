@@ -198,6 +198,7 @@
 
 - Агент не видит инструменты, которые пишут в папки проектов и в базы (метки `project` и `sandbox` в
   [tools.md](tools.md#boundaries-and-safety)): `rules_save`, `rules_pack`, `handlers_export`,
+  `handlers_extension_build`,
   `registration_retarget`, `ed_authoring_build`, `live_rules_install`, `live_nodes_setup`, `live_exchange_run`,
   `live_registration_check`. Вызвать их нельзя.
 - Папки живых правил (`rules_dir`) и выгрузки расширений подключаются к контейнеру только на чтение — запись
@@ -207,7 +208,7 @@
 - Рабочая папка сервера остаётся на запись: `rules_open` кладёт туда снимок проекта, без него правила не
   прочитать. Правки (`rule_update` и другие) меняют только снимок — сохранить их в проект нечем. Если они
   мешают, скройте их ещё и `disable_tools: [rule_*, pko_*]`.
-- Живые инструменты чтения (`live_status`, `live_rules_dump`, `live_base_check`) остаются и по-прежнему ходят
+- Живые инструменты чтения (`live_status`, `live_rules_dump`, `live_base_check`, `live_data_compare`) остаются и по-прежнему ходят
   только в песочницы. Если песочниц у поддержки нет — `disable_tools: [live_*]`.
 
 **Где правила.** Те, что лежат в репозитории проекта (`rules_dir` в `projects.yaml`), открываются по пути:

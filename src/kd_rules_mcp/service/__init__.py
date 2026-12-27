@@ -19,6 +19,7 @@ from kd_rules_mcp.service.exchanges import ExchangesMixin
 from kd_rules_mcp.service.file_links import FileLinksMixin
 from kd_rules_mcp.service.generate import GenerateMixin
 from kd_rules_mcp.service.live import LiveMixin
+from kd_rules_mcp.service.live_compare import LiveCompareMixin
 from kd_rules_mcp.service.live_format import LiveFormatMixin
 from kd_rules_mcp.service.matching import MatchingMixin
 from kd_rules_mcp.service.paths import PathMap, Settings
@@ -35,6 +36,7 @@ __all__ = ["Kd2Service", "PathMap", "Settings"]
 class Kd2Service(
     FileLinksMixin,
     LiveFormatMixin,
+    LiveCompareMixin,
     LiveMixin,
     ExchangesMixin,
     ReviewMixin,

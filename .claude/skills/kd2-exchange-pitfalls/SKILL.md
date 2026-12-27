@@ -30,7 +30,8 @@ description: Грабли обменов «Конвертации данных 2
    проверено». Серверы 1С — по `kd2-rules-build/references/mcp-1c.md`.
 6. **Правка** — по скиллу `kd2-rules-build`: правила конвертации — только сервером, не руками; правила
    регистрации — `registration_build`, обработчики — правкой файла побайтово; затем `rules_validate` и `bsp_check`
-   (`live_rules_check`); воспроизвести и закрыть жалобу в песочницах — `live_exchange_run`, жалобу на регистрацию
+   (`live_rules_check`); воспроизвести и закрыть жалобу в песочницах — `live_exchange_run`, затем сверить данные
+   обеих баз — `live_data_compare` (успех — только `match`); жалобу на регистрацию
    («не уходит в узел», «уходит не туда») — `live_registration_check` (`references/registration.md`).
 
 ## Куда читать

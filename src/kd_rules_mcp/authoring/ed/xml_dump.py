@@ -1,7 +1,7 @@
 """Закрытый профиль xml-2.20-platform-8.3.27 по §1.2; никакого обхода диска."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.resources import files
 from types import MappingProxyType
@@ -569,6 +569,58 @@ def check_subscription_sources(
                 )
 
 
+def customization_xml(
+    *,
+    name: str,
+    synonym_text: str,
+    prefix: str,
+    version: str,
+    language: Description,
+    compatibility_mode: str,
+    interface_compatibility_mode: str,
+    children: Sequence[tuple[str, str]],
+    identity: IdentityMap,
+) -> bytes:
+    """`Configuration.xml` расширения с назначением «Адаптация»; `children` — вид и имя."""
+    root, obj = new_object("Configuration", "Configuration", identity)
+    info = node(obj, "InternalInfo")
+    for class_id in profile_template()["class_ids"]:
+        item = node(info, "xr:ContainedObject")
+        node(item, "xr:ClassId", class_id)
+        node(item, "xr:ObjectId", identity.objects[logical_path("Contained/" + class_id)])
+    props = node(obj, "Properties")
+    node(props, "ObjectBelonging", "Adopted")
+    node(props, "Name", name)
+    synonym(props, synonym_text, language.props["LanguageCode"])
+    node(props, "Comment")
+    node(props, "ConfigurationExtensionPurpose", "Customization")
+    node(props, "KeepMappingToExtendedConfigurationObjectsByIDs", "true")
+    node(props, "NamePrefix", prefix)
+    node(props, "ConfigurationExtensionCompatibilityMode", compatibility_mode)
+    node(props, "DefaultRunMode", "ManagedApplication")
+    purpose = node(node(props, "UsePurposes"), "v8:Value", "PlatformApplication")
+    purpose.set(f"{{{XSI}}}type", "app:ApplicationUsePurpose")
+    node(props, "ScriptVariant", "Russian")
+    node(props, "DefaultRoles")
+    node(props, "Vendor")
+    node(props, "Version", version)
+    node(props, "DefaultLanguage", "Language." + language.name)
+    for key in profile_template()["configuration_empty_information"]:
+        node(props, key)
+    node(props, "InterfaceCompatibilityMode", interface_compatibility_mode)
+    listed = node(obj, "ChildObjects")
+    for kind, child in sorted(
+        children,
+        key=lambda item: (
+            _CHILD_KIND_INDEX.get(item[0], len(_CONFIGURATION_CHILD_ORDER)),
+            item[0],
+            item[1].casefold(),
+        ),
+    ):
+        node(listed, kind, child)
+    return serialize(root)
+
+
 def dump_manager_extension(
     host: ManagerHost,
     module_name: str,
@@ -585,50 +637,25 @@ def dump_manager_extension(
     ThisNode/GeneratedType/ManagerModule — XML работавшего расширения пилота, строки 4-30.
     Источники подписок сверяет `check_subscription_sources` до вызова.
     """
-    root, obj = new_object("Configuration", "Configuration", identity)
-    info = node(obj, "InternalInfo")
-    for class_id in profile_template()["class_ids"]:
-        item = node(info, "xr:ContainedObject")
-        node(item, "xr:ClassId", class_id)
-        node(item, "xr:ObjectId", identity.objects[logical_path("Contained/" + class_id)])
-    props = node(obj, "Properties")
-    node(props, "ObjectBelonging", "Adopted")
-    node(props, "Name", host.identity.name)
-    synonym(props, host.identity.synonym, host.language.props["LanguageCode"])
-    node(props, "Comment")
-    node(props, "ConfigurationExtensionPurpose", "Customization")
-    node(props, "KeepMappingToExtendedConfigurationObjectsByIDs", "true")
-    node(props, "NamePrefix", host.identity.prefix)
-    node(props, "ConfigurationExtensionCompatibilityMode", host.compatibility_mode)
-    node(props, "DefaultRunMode", "ManagedApplication")
-    purpose = node(node(props, "UsePurposes"), "v8:Value", "PlatformApplication")
-    purpose.set(f"{{{XSI}}}type", "app:ApplicationUsePurpose")
-    node(props, "ScriptVariant", "Russian")
-    node(props, "DefaultRoles")
-    node(props, "Vendor")
-    node(props, "Version", version)
-    node(props, "DefaultLanguage", "Language." + host.language.name)
-    for key in profile_template()["configuration_empty_information"]:
-        node(props, key)
-    node(props, "InterfaceCompatibilityMode", host.interface_compatibility_mode)
-    children = node(obj, "ChildObjects")
     entries = [
-        ("Language", host.language.name),
         ("CommonModule", module_name),
         ("ExchangePlan", host.exchange_plan.name),
         *((obj.kind, obj.name) for obj in (*content_objects, *subscription_objects)),
         *(("EventSubscription", s.description.name) for s in subscription_additions),
     ]
-    entries.sort(
-        key=lambda item: (
-            _CHILD_KIND_INDEX.get(item[0], len(_CONFIGURATION_CHILD_ORDER)),
-            item[0],
-            item[1].casefold(),
+    result = {
+        "Configuration.xml": customization_xml(
+            name=host.identity.name,
+            synonym_text=host.identity.synonym,
+            prefix=host.identity.prefix,
+            version=version,
+            language=host.language,
+            compatibility_mode=host.compatibility_mode,
+            interface_compatibility_mode=host.interface_compatibility_mode,
+            children=[("Language", host.language.name), *entries],
+            identity=identity,
         )
-    )
-    for kind, name in entries:
-        node(children, kind, name)
-    result = {"Configuration.xml": serialize(root)}
+    }
     language, _ = adopted_xml(host.language, identity)
     result["Languages/" + host.language.name + ".xml"] = serialize(language)
     root, obj = new_object("CommonModule", "CommonModule/" + module_name, identity)
