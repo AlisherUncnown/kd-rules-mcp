@@ -43,6 +43,7 @@ from kd_rules_mcp.authoring.ed.xml_dump import (
 )
 from kd_rules_mcp.errors import Kd2Error
 from kd_rules_mcp.kd2.model import ExchangeRules
+from kd_rules_mcp.links import refuse_links
 from kd_rules_mcp.structures.handler_modules import (
     EXECUTOR,
     EXPORT_ATTRIBUTE,
@@ -578,8 +579,13 @@ def _probe(side: Side) -> str:
 
 
 def write_handlers_kit(kit: HandlersKit, folder: Path, *, overwrite: bool = False) -> None:
-    """Пишет комплект; прежний комплект заменяется целиком, остальные файлы не трогаются."""
+    """Пишет комплект; прежний комплект заменяется целиком, остальные файлы не трогаются.
+
+    Ссылка на месте файла или папки нового или прежнего комплекта — отказ до первой записи и до
+    удаления прежнего.
+    """
     previous = _previous_files(folder)
+    refuse_links(folder, sorted({*kit.files, *previous}))
     occupied = [path for path in kit.files if (folder / path).exists() and path not in previous]
     if occupied:
         raise Kd2Error(
@@ -608,9 +614,13 @@ def _previous_files(folder: Path) -> set[str]:
         listed = {str(path) for path in value["files"]}
     except (OSError, ValueError, KeyError, TypeError):
         return set()
-    root = folder.resolve()
-    inside = {p for p in listed if (folder / p).resolve().is_relative_to(root)}
-    return {*inside, MANIFEST}
+    return {*filter(_is_plain_relative, listed), MANIFEST}
+
+
+def _is_plain_relative(name: str) -> bool:
+    """Имя не выводит из папки. Без `resolve`: ссылку на месте файла увидит `refuse_links`."""
+    path = Path(name)
+    return bool(path.parts) and not path.anchor and ".." not in path.parts
 
 
 def _remove_empty(root: Path, folder: Path) -> None:

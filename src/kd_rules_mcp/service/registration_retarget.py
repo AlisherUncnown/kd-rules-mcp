@@ -32,7 +32,7 @@ from kd_rules_mcp.authoring.registration_retarget import (
     registration_rule_active,
     retarget_registration,
 )
-from kd_rules_mcp.authoring.workspace import _source_changed
+from kd_rules_mcp.authoring.workspace import content_changed
 from kd_rules_mcp.errors import (
     EdAuthoringPathError,
     RegistrationDeliveryError,
@@ -440,7 +440,7 @@ class RegistrationRetargetMixin(EdAuthoringMixin):
                     source_bytes = opened.source_path.read_bytes()
                     source_hash = sha256(source_bytes)
                     # Снимок после перезапуска сериализован заново: origin не равен файлу.
-                    if _source_changed(opened, opened.source_path):
+                    if content_changed(opened, opened.source_path, source_bytes):
                         raise RegistrationToolError(
                             "Файл исходных правил изменился; "
                             "закройте проект и откройте его заново.",

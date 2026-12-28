@@ -129,7 +129,8 @@ def test_tool_schema_context_budget(tmp_path: Path) -> None:
     # rules_upgrade_check — 1298 знаков схемы и описания.
     # live_data_compare (сверка данных двух баз) — 1520 знаков при однословных описаниях полей.
     # handlers_extension_build — 1037 знаков при однословных описаниях полей.
-    assert len(serialized) <= 67_205, f"Схемы: {len(serialized)} знаков"
+    # workspace_list — около 560 знаков, expected_sha256 и file_changed у rules_save — около 190.
+    assert len(serialized) <= 67_950, f"Схемы: {len(serialized)} знаков"
     descriptions = sum(len(tool.description or "") for tool in tools)
     assert descriptions >= 6_000, f"Описания инструментов: {descriptions} знаков"
     for tool in tools:
@@ -150,7 +151,8 @@ def test_tool_schema_context_budget(tmp_path: Path) -> None:
     assert cyrillic / len(serialized) <= 0.08, f"Кириллица: {cyrillic / len(serialized):.2%}"
     # Писатель и перенос регистрации добавили по строке о порядке работы.
     # Ссылки на файлы для сервера на другой машине (#88) — строка около 50 знаков.
-    assert len(INSTRUCTIONS) <= 2_150, f"INSTRUCTIONS: {len(INSTRUCTIONS)} знаков"
+    # workspace_list и порядок действий при file_changed (#91) — около 90 знаков.
+    assert len(INSTRUCTIONS) <= 2_240, f"INSTRUCTIONS: {len(INSTRUCTIONS)} знаков"
 
 
 def test_schema_titles_keep_named_properties_and_literal_values() -> None:

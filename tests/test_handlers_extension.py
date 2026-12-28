@@ -4,13 +4,15 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from lxml import etree
 
-from kd_rules_mcp.errors import Kd2Error
+from kd_rules_mcp.authoring.handlers_extension import MANIFEST
+from kd_rules_mcp.errors import Kd2Error, WorkspacePathError
 from kd_rules_mcp.service import Kd2Service, Settings
 from kd_rules_mcp.structures.handler_modules import (
     MODULE,
@@ -31,6 +33,7 @@ from tests.test_handler_modules import (
     processor,
     rules_xml,
 )
+from tests.test_save_guard import link_folder
 from tests.test_validation_exchange_plan import exchange, pko
 
 HEAD = (
@@ -252,6 +255,83 @@ def test_repeat_build_is_identical_and_needs_overwrite(stand: Make) -> None:
         assert hashlib.sha256((base.kit / path).read_bytes()).hexdigest() == digest
     changed = base.open("Changed", rules_xml(BODY.replace("Истина", "Ложь")))
     assert base.build(changed, overwrite=True)["version"] != first["version"]
+
+
+@pytest.mark.parametrize("folder", [".history/kit", ".projects/kit", ".History"])
+def test_build_refuses_service_folders(stand: Make, folder: str) -> None:
+    base = stand(Обмен_Выгрузка="")
+    project = base.open("ExchangeRules", rules_xml(BODY))
+    with pytest.raises(WorkspacePathError, match="служебная папка"):
+        base.service.handlers_extension_build(project, "base", folder, None)
+    assert not (base.service.workspace.root / folder).exists()
+
+
+@pytest.mark.parametrize("depth", ["extension", "extension/DataProcessors"])
+def test_build_does_not_write_through_link(stand: Make, tmp_path: Path, depth: str) -> None:
+    """Внутри папки комплекта стоит ссылка: отказ до первой записи, прежний комплект цел."""
+    base = stand(Обмен_Выгрузка="")
+    project = base.open("ExchangeRules", rules_xml(BODY))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = base.kit / depth
+    link.parent.mkdir(parents=True)
+    link_folder(link, outside)
+    with pytest.raises(WorkspacePathError, match="ссылка"):
+        base.build(project)
+    assert list(outside.iterdir()) == [] and not (base.kit / MANIFEST).exists()
+    if sys.platform == "win32":
+        link.rmdir()
+    else:
+        link.unlink()
+    # Часть готового комплекта перенесли и поставили на её место ссылку.
+    base.build(project)
+    moved = tmp_path / "moved"
+    shutil.move(link, moved)
+    link_folder(link, moved)
+    kept = {
+        path: path.read_bytes()
+        for folder in (base.kit, moved)
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    changed = base.open("Changed", rules_xml(BODY.replace("Истина", "Ложь")))
+    with pytest.raises(WorkspacePathError, match="ссылка"):
+        base.build(changed, overwrite=True)
+    assert kept == {path: path.read_bytes() for path in kept}
+
+
+def test_build_refuses_link_in_place_of_dropped_file(stand: Make, tmp_path: Path) -> None:
+    """Ссылка стоит на месте обработки, которой в новом комплекте нет: отказ, прежний цел."""
+    base = stand(Обмен_Выгрузка="", Обмен_Загрузка="")
+    own, back = both(BODY + AFTER)
+    project = base.open("ExchangeRules", own)
+    base.build(project, base.open("Correspondent", back))
+    link = base.kit / "extension" / "DataProcessors" / IMPORT
+    moved = tmp_path / "moved"
+    shutil.move(link, moved)
+    link_folder(link, moved)
+    kept = {
+        path: path.read_bytes()
+        for folder in (base.kit, moved)
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    with pytest.raises(WorkspacePathError, match="ссылка"):
+        base.build(project, overwrite=True)
+    assert kept == {path: path.read_bytes() for path in kept}
+
+
+def test_manifest_names_outside_kit_are_ignored(stand: Make) -> None:
+    base = stand(Обмен_Выгрузка="")
+    project = base.open("ExchangeRules", rules_xml(BODY))
+    base.build(project)
+    foreign = base.kit.parent / "чужой.txt"
+    foreign.write_text("чужое", "utf-8")
+    manifest = json.loads((base.kit / MANIFEST).read_text("utf-8"))
+    manifest["files"] |= {"../чужой.txt": "", str(foreign): "", "": ""}
+    (base.kit / MANIFEST).write_text(json.dumps(manifest), "utf-8")
+    base.build(project, overwrite=True)
+    assert foreign.read_text("utf-8") == "чужое"
 
 
 def test_foreign_folder_is_not_overwritten(stand: Make) -> None:

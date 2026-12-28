@@ -62,6 +62,7 @@ from kd_rules_mcp.errors import (
     EdSchemaReadError,
     EdSchemaResourceLimitError,
     EdSchemaTypeNotFoundError,
+    FileChangedError,
     FileLinkNotFoundError,
     Kd2Error,
     LiveError,
@@ -120,6 +121,7 @@ ERROR_CODES: tuple[tuple[type[Exception], str], ...] = (
     (DuplicateProjectError, "duplicate_project"),
     (WorkspacePathError, "path_outside_workspace"),
     (FileLinkNotFoundError, "file_not_found"),
+    (FileChangedError, "file_changed"),
     (RulesSaveErrorsError, "rules_save_errors"),
     (UnknownFieldError, "unknown_field"),
     (DuplicateRuleError, "duplicate_rule"),
@@ -148,8 +150,9 @@ only; physical data deletion needs separate human consent.
 Structures: project_list → structure_load_project, or structure_load_xml/md83exp.
 Open/create rules → match_* → rule_* or pko_create_from_candidates → rules_validate →
 handlers_export for a syntax checker → rules_save to workspace or project rules_dir.
+file_changed: merge via rules_diff, then expected_sha256.
 Compare versions with rules_diff. rules_close removes the snapshot, keeping saved files.
-Remote server files: download_link/upload_link.
+Workspace files: workspace_list. Remote server files: download_link/upload_link.
 registration_build: registration rules; correspondent_draft: reverse rules. The agent makes
 semantic decisions.
 registration_retarget: preview → write with hash and notice IDs.
@@ -198,6 +201,7 @@ TOOL_EFFECTS: dict[str, tuple[str, str]] = {
     "rules_open": ("workspace", "project snapshot in workspace/.projects"),
     "rules_create": ("workspace", "project snapshot in workspace/.projects"),
     "rules_projects": ("read", ""),
+    "workspace_list": ("read", ""),
     "rules_overview": ("read", ""),
     "rules_list": ("read", ""),
     "rules_get": ("read", ""),
@@ -403,7 +407,9 @@ def error_payload(error: Exception, service: Kd2Service | None = None) -> dict[s
         payload.update(error.details)
     if isinstance(error, EdAuthoringPreconditionError):
         payload.update(error.details)
-    if isinstance(error, (RulesSaveErrorsError, CountMismatchError, PreviewRequiredError)):
+    if isinstance(
+        error, (FileChangedError, RulesSaveErrorsError, CountMismatchError, PreviewRequiredError)
+    ):
         payload.update(error.details)
     if isinstance(error, (EdSchemaNotFoundError, StructureNotFoundError)):
         payload.update(getattr(error, "reopen_details", {}))
@@ -1001,6 +1007,17 @@ def create_server(service: Kd2Service) -> MCPServer:
         return await call(service.rules_projects)
 
     @server.tool()
+    async def workspace_list(
+        folder: Annotated[str, Field(description="Name or agent path; default root")] = "",
+        hashes: Annotated[bool, Field(description="Add SHA-256")] = False,
+        offset: Offset = 0,
+        limit: Limit = 50,
+    ) -> dict[str, Any]:
+        """List one level of the workspace: folders, files, their rules projects. Previous
+        versions: .history/<file path>."""
+        return await call(service.workspace_list, folder, hashes, offset, limit)
+
+    @server.tool()
     async def rules_overview(project_id: ProjectId) -> dict[str, Any]:
         """Read counts, groups, configurations and paths; conversion counts filled events.
         Details: rules_list/get."""
@@ -1067,10 +1084,14 @@ def create_server(service: Kd2Service) -> MCPServer:
             str | None,
             Field(description="Paired kit project; default: last rules_validate"),
         ] = None,
+        expected_sha256: Annotated[
+            str | None,
+            Field(description="With overwrite: SHA-256 of the changed version to replace"),
+        ] = None,
     ) -> dict[str, Any]:
         """Validate like rules_validate, then save XML to workspace/rules_dir. Errors refuse
-        the save (code rules_save_errors) unless acknowledge_errors. Preserve unchanged
-        line endings."""
+        the save (code rules_save_errors) unless acknowledge_errors. A file changed by someone
+        else gives file_changed: compare rules_diff first. Preserve unchanged line endings."""
         return await call(
             service.rules_save,
             project_id,
@@ -1080,6 +1101,7 @@ def create_server(service: Kd2Service) -> MCPServer:
             source_structure,
             target_structure,
             exchange_project_id,
+            expected_sha256,
         )
 
     @server.tool()

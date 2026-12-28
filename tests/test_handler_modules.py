@@ -243,7 +243,8 @@ def test_extension_that_changes_dispatch_makes_mode_unknown(tmp_path: Path) -> N
     base, extension = tmp_path / "base", tmp_path / "ext"
     processor(base, EXECUTOR, NEW)
     note = '&Вместо("ВыполнитьОбработчик_ПКО_ПередВыгрузкойОбъекта")\n'
-    processor(extension, EXECUTOR, procedure("Расш_Вызов", "Выполнить(ПКО.ПередВыгрузкой);", note))
+    code = f"{note}Процедура Расш_Вызов(ПКО)\n\tВыполнить(ПКО.ПередВыгрузкой);\nКонецПроцедуры\n"
+    processor(extension, EXECUTOR, code)
     assert read_handler_modules([base, extension]).mode == UNKNOWN
 
 

@@ -1,6 +1,8 @@
 """Проекты правил, списки и точечные правки."""
 
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +17,13 @@ from kd_rules_mcp.authoring.edits import (
     update_rules,
 )
 from kd_rules_mcp.authoring.pack import collect, pack_rules
-from kd_rules_mcp.authoring.workspace import RulesProject, identity_path
-from kd_rules_mcp.errors import Kd2Error, RulesSaveErrorsError
+from kd_rules_mcp.authoring.workspace import (
+    RulesProject,
+    file_changed,
+    identity_path,
+    parse_sha256,
+)
+from kd_rules_mcp.errors import FileChangedError, Kd2Error, RulesSaveErrorsError
 from kd_rules_mcp.kd2.diff import SECTIONS, RuleChange, diff_rules, ignored_header_fields
 from kd_rules_mcp.kd2.model import ExchangeRules, RegistrationRules, RulesDocument
 from kd_rules_mcp.kd2.rules_io import load_rules
@@ -179,17 +186,25 @@ class RulesMixin(ServiceBase):
         source_structure: str | None = None,
         target_structure: str | None = None,
         exchange_project_id: str | None = None,
+        expected_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Проверяет правила как `rules_validate` и пишет XML. Ошибки без подтверждения — отказ.
 
-        Сначала путь и `overwrite`, затем проверка. Запись с ошибками — только при
-        `acknowledge_errors`. Без явной тройки структур берётся последняя успешная
-        `rules_validate` этого проекта; пропавшие из кэша отбрасываются.
+        Сначала путь, `overwrite` и содержимое файла на диске, затем проверка правил. Файл изменил
+        кто-то другой — `file_changed`; заменить именно эту версию разрешает `expected_sha256`.
+        Запись с ошибками — только при `acknowledge_errors`. Без явной тройки структур берётся
+        последняя успешная `rules_validate` этого проекта; пропавшие из кэша отбрасываются.
         """
-        with self._lock:
+        expected = parse_sha256(expected_sha256)
+        with self._lock, self._agent_file_changed():
             allowed = list(self.rules_dirs().values())
             local = self._writable(path)
-            self.workspace.check_destination(local, overwrite=overwrite, allowed=allowed)
+            destination = self.workspace.check_destination(
+                local, overwrite=overwrite, allowed=allowed
+            )
+            current = self.workspace.check_version(project_id, destination, expected)
+            # Заменить можно только ту версию, что была до проверки правил.
+            seen = expected if current is None else hashlib.sha256(current).hexdigest()
             document = self._document(project_id)
             project = self.workspace.get(project_id)
             source_id, target_id, exchange_id, dropped = self._validation_inputs(
@@ -221,19 +236,38 @@ class RulesMixin(ServiceBase):
                 overwrite=overwrite,
                 allowed=allowed,
                 saved_structures=structures or project.saved_structures,
+                expected_sha256=seen,
+                must_be_new=current is None,
             )
             result: dict[str, Any] = {
                 "project_id": project_id,
-                "path": self._host(saved),
-                "size_bytes": saved.stat().st_size,
+                "path": self._host(saved.path),
+                "size_bytes": saved.path.stat().st_size,
                 "counts": counts(document),
                 "validation": validation,
                 "saved_with_errors": bool(error_items),
             }
+            if saved.history is not None:
+                result["history_path"] = self._host(saved.history)
+            if saved.unseen_sha256 is not None:
+                result["replaced"] = {"sha256": saved.unseen_sha256, "known": False}
+            if not saved.snapshot_saved:
+                result["snapshot_saved"] = False
             if error_items:
                 result["errors"] = error_items[:_SAVE_ERRORS_LIMIT]
                 result["errors_total"] = len(error_items)
             return result
+
+    @contextmanager
+    def _agent_file_changed(self) -> Generator[None]:
+        """Отказ `file_changed` — с путём агента: путь контейнера ему ничего не скажет."""
+        try:
+            yield
+        except FileChangedError as error:
+            details = error.details
+            raise file_changed(
+                self._host(Path(details["path"])), details["sha256"], details["modified_at"]
+            ) from error
 
     def _validation_inputs(
         self,

@@ -29,6 +29,7 @@ from pathlib import Path
 
 from kd_rules_mcp.kd2.model import ExchangeRules, Node, RegistrationRules
 from kd_rules_mcp.kd2.schema import CONVERSION_EVENTS
+from kd_rules_mcp.links import refuse_links
 from kd_rules_mcp.validation.address import pks_address, rule_address, side_name, walk_pks
 
 # Шапка макета ОбщиеПроцедурыФункции, строки 23–27.
@@ -807,25 +808,30 @@ def export_handlers(rules: ExchangeRules | RegistrationRules, out_dir: Path) -> 
     ``*.bsl`` верхнего уровня, оставшиеся от прежней выгрузки: файл после BOM UTF-8 начинается
     со строк ``_MODULE_VARIABLES``. Чужие файлы — не ``.bsl``, ``.bsl`` с другим началом,
     файлы в подпапках и нечитаемые — не удаляются и не изменяются. Обёртка, которая снова
-    попадает в выгрузку, перезаписывается и в ``removed`` не входит.
+    попадает в выгрузку, перезаписывается и в ``removed`` не входит. Ссылка с именем обёртки или
+    любого ``*.bsl`` верхнего уровня — отказ до очистки папки: чья она, по ней не узнать.
     """
+    sources = handler_sources(rules, out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    names = {location.path.name for _item, location in sources}
+    refuse_links(out_dir, sorted(names | {path.name for path in _bsl_entries(out_dir)}))
     previous = [path.name for path in _own_wrappers(out_dir)]
     for name in previous:
         (out_dir / name).unlink()
-    files = tuple(_write(item, location) for item, location in handler_sources(rules, out_dir))
+    files = tuple(_write(item, location) for item, location in sources)
     written = {item.name for item in files}
     removed = tuple(sorted(name for name in previous if name not in written))
     return HandlerExport(files, removed)
 
 
+def _bsl_entries(out_dir: Path) -> list[Path]:
+    """Всё с расширением ``.bsl`` на верхнем уровне папки, включая ссылки."""
+    return [path for path in out_dir.iterdir() if path.suffix.lower() == ".bsl"]
+
+
 def _own_wrappers(out_dir: Path) -> list[Path]:
     """``.bsl`` верхнего уровня, записанные прежней выгрузкой."""
-    return [
-        path
-        for path in out_dir.iterdir()
-        if path.is_file() and path.suffix.lower() == ".bsl" and _is_own_wrapper(path)
-    ]
+    return [path for path in _bsl_entries(out_dir) if path.is_file() and _is_own_wrapper(path)]
 
 
 def _is_own_wrapper(path: Path) -> bool:

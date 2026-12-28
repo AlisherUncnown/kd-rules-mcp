@@ -5,6 +5,10 @@
 
 Снимки проектов лежат в `<корень>/.projects/<id>/` и восстанавливаются при создании рабочей папки:
 `meta.json` читается сразу, `rules.xml` — при первом `get`.
+
+Проект помнит SHA-256 каждого файла, который открыл или сохранил (`known_versions`). Файл с другим
+содержимым `save` не заменяет без подтверждения; прежняя версия файла рабочей папки уходит в
+`.history` (`authoring/history.py`).
 """
 
 import base64
@@ -20,9 +24,17 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import BinaryIO
 
+from kd_rules_mcp.authoring.history import (
+    HISTORY_DIR,
+    prune_versions,
+    store_version,
+    version_folder,
+)
 from kd_rules_mcp.errors import (
     DuplicateProjectError,
+    FileChangedError,
     Kd2Error,
     ProjectNotFoundError,
     RulesFormatError,
@@ -31,6 +43,7 @@ from kd_rules_mcp.errors import (
 from kd_rules_mcp.kd2.model import ExchangeRules, Node, RegistrationRules, RulesDocument
 from kd_rules_mcp.kd2.rules_io import SUPPORTED_FORMAT_VERSION, dump_rules, load_rules
 from kd_rules_mcp.kd2.xmlstyle import KD_STYLE, preserve_line_endings
+from kd_rules_mcp.links import linked_part
 from kd_rules_mcp.structures.store import StructureStore
 from kd_rules_mcp.validation.handlers import HandlerExport, HandlerFile
 
@@ -38,10 +51,15 @@ logger = logging.getLogger("kd_rules_mcp")
 
 # Каталог снимков внутри рабочей папки. Имя проекта — один компонент пути из `_ID_PART`.
 _PROJECTS_DIR = ".projects"
+# Папки рабочей папки, куда пишет только сам сервер.
+_SERVICE_DIRS = frozenset({_PROJECTS_DIR, HISTORY_DIR})
 _META_VERSION = 1
 # Идентификатор каталога снимка и аргумент инструментов: латиница, чтобы клиенты MCP
 # не искажали его. Кириллица в имени файла сюда не попадает — см. `open_rules`.
 _ID_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+# Файл проекту известен, а его содержимое — нет: не совпадает ни с каким хешем.
+_UNKNOWN_VERSION = ""
 # Длины префикса SHA-256 при коллизии идентификатора файла (design Р1).
 _HASH_LENGTHS = (4, 6, 8)
 
@@ -62,7 +80,10 @@ class RulesProject:
     Новый проект, который ещё ни разу не писали, виден по `saved_path is None`.
     `document` равен `None`, пока снимок не разобран (`get`).
     `normalized_path` — ключ исходного файла (`identity_path`); `source_mtime_ns` и
-    `source_size` — его время и размер на момент открытия.
+    `source_size` — его время и размер на момент открытия. По ним узнаётся файл снимка, который
+    записал сервер без `known_versions`; изменился ли файл, решает содержимое.
+    `known_versions` — ключ пути → SHA-256 (hex) файла, каким проект его открыл или сохранил.
+    Пустая строка — файл проекту известен, а его содержимое нет.
     `handlers` — карта строк последнего `handlers_export`.
     `private` — копия по запросу: свой документ того же файла, путь общего проекта не занимает.
     `validation_inputs` — тройка последнего успешного `rules_validate`
@@ -85,6 +106,23 @@ class RulesProject:
     # Свидетельство последнего сохранения; старый снимок без хеша не связывает файл с проектом.
     saved_sha256: str | None = None
     saved_structures: dict[str, dict[str, str]] = field(default_factory=dict)
+    known_versions: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class SavedRules:
+    """Результат `save`: файл, копия прежней версии и хеш замены, которой проект не видел.
+
+    `history` — `None`, если заменять было нечего, содержимое то же или файл лежит в `rules_dir`.
+    `unseen_sha256` — SHA-256 заменённого файла, который проект не открывал и не сохранял;
+    байты были те же — `None`: замены не было.
+    `snapshot_saved` — ложь, если файл записан, а снимок проекта — нет.
+    """
+
+    path: Path
+    history: Path | None = None
+    unseen_sha256: str | None = None
+    snapshot_saved: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,8 +131,8 @@ class OpenedProject:
 
     `reused` — тот же нормализованный путь уже открыт, документ с диска не читался.
     У приватной копии всегда ложь: файл читается заново.
-    `source_changed` — у файла изменились время или размер с момента открытия;
-    смотреть вместе с `reused`. У приватной копии всегда ложь.
+    `source_changed` — содержимое файла не то, что проект последним открыл или сохранил по этому
+    пути; смотреть вместе с `reused`. У приватной копии всегда ложь.
     """
 
     project: RulesProject
@@ -141,12 +179,15 @@ class RulesWorkspace:
             if existing_id is not None:
                 project = self.get(existing_id)
                 return OpenedProject(project, True, _source_changed(project, source))
-        document = load_rules(source)
+        # Хеш — по тем же байтам, из которых разобран документ. Время и размер — до чтения:
+        # запись между ними даст лишний отказ после отката сервера, а не пропуск.
+        mtime_ns, size = _source_stat(source)
+        data = source.read_bytes()
+        document = load_rules(data)
         kind = _document_kind(document)
         project_id = self._file_id(_file_stem(source, kind), source_key)
         if private:
             project_id = self._private_id(project_id)
-        mtime_ns, size = _source_stat(source)
         project = self._remember(
             document,
             source.resolve(),
@@ -156,6 +197,7 @@ class RulesWorkspace:
             source_mtime_ns=mtime_ns,
             source_size=size,
             private=private,
+            known_versions={source_key: _sha256(data)},
         )
         return OpenedProject(project, False, False)
 
@@ -202,6 +244,22 @@ class RulesWorkspace:
                 logger.warning("%s", error)
                 yield self._lookup(project_id)
 
+    def projects_by_file(self) -> dict[str, list[str]]:
+        """Ключ пути (`path_key`) → проекты, которые этот файл открыли или сохранили.
+
+        Только по сведениям о проектах: снимки не разбираются, к диску обращений нет.
+        """
+        found: dict[str, list[str]] = {}
+        for project in self._projects.values():
+            keys = set(project.known_versions)
+            if project.normalized_path is not None:
+                keys.add(project.normalized_path)
+            if project.saved_path is not None:
+                keys.add(path_key(project.saved_path))
+            for key in keys:
+                found.setdefault(key, []).append(project.id)
+        return found
+
     def check_destination(
         self,
         path: Path | str,
@@ -212,15 +270,53 @@ class RulesWorkspace:
         """Проверяет путь записи и запрет перезаписи. Каталог и файл не создаёт.
 
         После `resolve` (включая `..` и симлинки) путь должен лежать внутри корня или одной
-        из `allowed`, иначе `WorkspacePathError`. Существующий файл — только при
-        `overwrite=True`.
+        из `allowed`, но не в `.projects` и не в `.history`, иначе `WorkspacePathError`.
+        Существующий файл — только при `overwrite=True`.
         """
         destination = self._destination(path, allowed)
-        if destination.is_file() and not overwrite:
-            raise Kd2Error(
-                f"Файл «{destination}» уже существует; повторная запись только при overwrite=True"
+        folder = self.service_folder(destination)
+        if folder is not None:
+            raise WorkspacePathError(
+                f"Сохранение отклонено: {folder} — служебная папка сервера. "
+                "Выберите другой путь в рабочей папке"
             )
+        if destination.is_dir():
+            raise Kd2Error("По этому пути лежит папка, а не файл: выберите другое имя")
+        if destination.is_file() and not overwrite:
+            raise _already_exists(destination)
         return destination
+
+    def service_folder(self, path: Path) -> str | None:
+        """Служебная папка (`.projects`, `.history`), в которой лежит путь после `resolve`.
+
+        Регистр не важен на любой ОС: в контейнере рабочая папка подключена с Windows, и
+        `.History` — та же папка. Точку и пробел в конце имени Windows отбрасывает, часть после
+        `:` — поток той же папки. Короткое имя (`HISTOR~1`) узнаётся по самой папке.
+        """
+        try:
+            parts = path.relative_to(self.root.resolve()).parts
+        except ValueError:
+            return None
+        if not parts:
+            return None
+        name = parts[0].partition(":")[0].rstrip(". ").casefold()
+        if name in _SERVICE_DIRS:
+            return name
+        top = self.root / parts[0]
+        return next(
+            (item for item in _SERVICE_DIRS if _same_file(str(self.root / item), top)), None
+        )
+
+    def check_version(
+        self, project_id: str, destination: Path, expected_sha256: str | None = None
+    ) -> bytes | None:
+        """Можно ли заменить файл `destination`: байты с диска, `None` — файла нет.
+
+        `destination` — из `check_destination`. С `expected_sha256` на диске должна быть ровно эта
+        версия, без него — та, которую проект открыл или сохранил; иначе `FileChangedError`.
+        Файл, который проект не видел, заменить можно.
+        """
+        return self._current(self.get(project_id), destination, parse_sha256(expected_sha256))
 
     def save(
         self,
@@ -230,13 +326,19 @@ class RulesWorkspace:
         overwrite: bool = False,
         allowed: Sequence[Path] = (),
         saved_structures: dict[str, dict[str, str]] | None = None,
-    ) -> Path:
+        expected_sha256: str | None = None,
+        must_be_new: bool = False,
+    ) -> SavedRules:
         """Пишет XML проекта внутрь рабочей папки (или разрешённой папки) и запоминает путь.
 
         Путь относительный к корню или абсолютный. Проверку пути и `overwrite` делает
-        `check_destination`. Успешная запись сбрасывает `modified` и обновляет снимок.
+        `check_destination`, проверку содержимого — `check_version`. Прежний файл рабочей папки
+        сначала копируется в `.history`; копия не записалась — файл не заменяется.
+        `must_be_new` — при первой проверке файла не было: появился с тех пор — отказ.
+        Успешная запись сбрасывает `modified` и обновляет снимок. Те же байты не переписываются.
         Файл сохранения снимок не заменяет: каталог `.projects` живёт отдельно.
         """
+        expected = parse_sha256(expected_sha256)
         project = self.get(project_id)
         document = project.document
         if document is None:
@@ -244,17 +346,151 @@ class RulesWorkspace:
         destination = self.check_destination(path, overwrite=overwrite, allowed=allowed)
         # Сначала байты: отказ писателя не создаёт каталог и не трогает прежний файл.
         data = dump_rules(document)
-        if destination.is_file():
-            data = preserve_line_endings(destination.read_bytes(), data)
+        current = self._current(project, destination, expected)
+        unseen = None
+        if current is not None:
+            if not overwrite:
+                # Файл появился уже после `check_destination`.
+                raise _already_exists(destination)
+            if must_be_new:
+                raise _changed_on_disk(destination)
+            data = preserve_line_endings(current, data)
+            if current != data and not _known_keys(project, destination):
+                unseen = _sha256(current)
+        history = None
+        if current is not None and current != data:
+            self._refuse_history_link(destination)
+            history = self._store_history(destination, current, allowed)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
+        # Построчная сверка концов строк и копия большого файла идут секунды: за это время файл
+        # мог измениться или появиться. Поэтому последняя проверка — прямо перед записью.
+        if _read_file(destination) != current:
+            raise _changed_on_disk(destination)
+        if data != current:
+            self._write(destination, data, current, history)
+        if history is not None:
+            prune_versions(history.parent)
+        digest = _sha256(data)
+        for key in {identity_path(destination), *_known_keys(project, destination)}:
+            project.known_versions[key] = digest
         project.saved_path = destination
-        project.saved_sha256 = base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
+        project.saved_sha256 = base64.b64encode(bytes.fromhex(digest)).decode("ascii")
         if saved_structures is not None:
             project.saved_structures = saved_structures
         project.modified = False
-        self.snapshot(project_id)
-        return destination
+        try:
+            self.snapshot(project_id)
+        except OSError:
+            # Файл уже записан: отказ скрыл бы замену и путь прежней версии.
+            logger.exception("Снимок проекта %s после сохранения не записан", project_id)
+            return SavedRules(destination, history, unseen, snapshot_saved=False)
+        return SavedRules(destination, history, unseen)
+
+    def _write(
+        self, destination: Path, data: bytes, current: bytes | None, history: Path | None
+    ) -> None:
+        """Пишет файл; сбой посреди записи (кончился диск) возвращает прежнее содержимое.
+
+        Новый файл создаётся исключительно: появился чужой — `FileChangedError`, он не тронут.
+        Сбой открытия ничего не меняет. После сбоя записи откат идёт по имени файла: если в этот миг
+        файл подменила другая программа, он затронет и его (design, Non-Goals).
+        """
+        try:
+            handle = destination.open("xb" if current is None else "wb")
+        except FileExistsError as error:
+            raise _changed_on_disk(destination) from error
+        except OSError as error:
+            raise Kd2Error(
+                f"Файл не записан ({error.strerror or error}): открыть его для записи не удалось"
+            ) from error
+        try:
+            with handle:
+                _put(handle, data)
+        except OSError as error:
+            reason = error.strerror or str(error)
+            if self._undo(destination, current):
+                raise Kd2Error(
+                    f"Файл не записан ({reason}), "
+                    + ("новый файл убран" if current is None else "прежнее содержимое возвращено")
+                ) from error
+            kept = (
+                "копии нет"
+                if history is None
+                else f"прежняя версия — {history.relative_to(self.root.resolve()).as_posix()}"
+            )
+            raise Kd2Error(
+                f"Файл записан не полностью ({reason}), вернуть прежнее состояние не удалось: "
+                f"{kept}"
+            ) from error
+
+    def _undo(self, destination: Path, current: bytes | None) -> bool:
+        """Прежнее состояние после оборванной записи; ложь — на диске не оно."""
+        try:
+            if current is None:
+                destination.unlink()
+            else:
+                with destination.open("wb") as handle:
+                    _put(handle, current)
+            return _read_file(destination) == current
+        except OSError:
+            return False
+
+    def _refuse_history_link(self, destination: Path) -> None:
+        """Файл — жёсткая ссылка на прежнюю версию: запись в него испортила бы копию."""
+        try:
+            links = destination.stat().st_nlink
+        except FileNotFoundError as error:
+            # Файл удалили, пока сверялись концы строк.
+            raise _changed_on_disk(destination) from error
+        if links < 2:
+            return
+        versions = (self.root / HISTORY_DIR).rglob("*.xml")
+        if any(_same_file(str(version), destination) for version in versions):
+            raise Kd2Error(
+                f"Файл не заменён: он — жёсткая ссылка на прежнюю версию в {HISTORY_DIR}, запись "
+                "испортила бы её. Замените файл обычной копией и повторите"
+            )
+
+    def _current(
+        self, project: RulesProject, destination: Path, expected: str | None
+    ) -> bytes | None:
+        """Байты файла на диске, если их разрешено заменить (`check_version`)."""
+        current = _read_file(destination)
+        if current is None:
+            if expected is not None:
+                raise file_changed(str(destination), None, None)
+            return None
+        digest = _sha256(current)
+        if expected is None:
+            keys = _known_keys(project, destination)
+            if keys and project.known_versions[keys[0]] != digest:
+                raise _changed_on_disk(destination)
+        elif expected != digest:
+            raise _changed_on_disk(destination)
+        return current
+
+    def _store_history(
+        self, destination: Path, data: bytes, allowed: Sequence[Path]
+    ) -> Path | None:
+        """Копия прежней версии в `.history`. Файлы `rules_dir` не копируются: их хранит git.
+
+        Рабочая папка внутри `rules_dir` или равна ей — её файлы копируются.
+        """
+        root = self.root.resolve()
+        live = [Path(folder).resolve() for folder in allowed]
+        if not _is_inside(destination, root) or any(
+            _is_inside(folder, root) and _is_inside(destination, folder) for folder in live
+        ):
+            return None
+        folder = version_folder(root, destination)
+        _check_history_folder(root, folder)
+        try:
+            return store_version(folder, data)
+        except OSError as error:
+            raise Kd2Error(
+                f"Прежняя версия файла не сохранена в {HISTORY_DIR} "
+                f"({error.strerror or error}), поэтому файл не заменён"
+            ) from error
 
     def ids(self) -> list[str]:
         """Идентификаторы открытых проектов в порядке открытия (после старта — по имени снимка)."""
@@ -356,6 +592,7 @@ class RulesWorkspace:
         source_mtime_ns: int | None = None,
         source_size: int | None = None,
         private: bool = False,
+        known_versions: dict[str, str] | None = None,
     ) -> RulesProject:
         project = RulesProject(
             project_id,
@@ -366,6 +603,7 @@ class RulesWorkspace:
             source_mtime_ns=source_mtime_ns,
             source_size=source_size,
             private=private,
+            known_versions=known_versions or {},
         )
         self._projects[project.id] = project
         try:
@@ -504,6 +742,11 @@ class RulesWorkspace:
             ),
             saved_structures=_meta_structures(payload.get("saved_structures")),
         )
+        project.known_versions = (
+            _meta_versions(payload["known_versions"], project, directory)
+            if "known_versions" in payload
+            else _legacy_versions(project)
+        )
         self._projects[project.id] = project
         # Копия делит путь с общим проектом и не должна подменять его в `_by_source`.
         if normalized is None or private:
@@ -534,7 +777,7 @@ def identity_path(path: Path) -> str:
     Один и тот же файл (другой регистр, другой вид косой черты, симлинк) даёт одну строку.
     По ней считается хеш идентификатора и ищется уже открытый проект.
     """
-    return os.path.normcase(str(path.resolve())).replace("\\", "/")
+    return path_key(path.resolve())
 
 
 def path_digest(path_key: str) -> str:
@@ -604,10 +847,118 @@ def _source_stat(path: Path) -> tuple[int, int]:
 
 def _source_changed(project: RulesProject, source: Path) -> bool:
     try:
-        mtime_ns, size = _source_stat(source)
+        data = source.read_bytes()
     except OSError:
         return True
-    return mtime_ns != project.source_mtime_ns or size != project.source_size
+    return content_changed(project, source, data)
+
+
+def content_changed(project: RulesProject, path: Path, data: bytes) -> bool:
+    """Байты файла — не та версия, которую проект последней открыл или сохранил по этому пути."""
+    keys = _known_keys(project, path)
+    return not keys or project.known_versions[keys[0]] != _sha256(data)
+
+
+def parse_sha256(value: str | None) -> str | None:
+    """Хеш из аргумента инструмента: регистр и пробелы по краям не важны, пустой — не задан."""
+    text = (value or "").strip().lower()
+    if not text:
+        return None
+    if _SHA256.fullmatch(text) is None:
+        raise ValueError(
+            "expected_sha256: нужен SHA-256 файла — 64 шестнадцатеричных знака "
+            "из ответа file_changed"
+        )
+    return text
+
+
+def file_changed(path: str, sha256: str | None, modified_at: str | None) -> FileChangedError:
+    """Отказ `file_changed`. `path` — как показать; `sha256` пуст, если файла нет."""
+    details = {"path": path, "sha256": sha256, "modified_at": modified_at}
+    if sha256 is None:
+        return FileChangedError(
+            f"Файла «{path}» уже нет: его удалили или переименовали. Правила не записаны. "
+            "Проверьте, нужен ли файл; чтобы создать его заново, повторите без expected_sha256",
+            details,
+        )
+    return FileChangedError(
+        f"Файл «{path}» на диске — не та версия, которую видел проект или назвал "
+        "expected_sha256. Файл не заменён, правки проекта на месте. Сравните rules_diff (left — "
+        "этот файл, right — проект, include_header=true, order=true), перенесите чужие правки в "
+        "проект и повторите с expected_sha256 — SHA-256 из этого ответа",
+        details,
+    )
+
+
+def _already_exists(path: Path) -> Kd2Error:
+    return Kd2Error(f"Файл «{path}» уже существует; повторная запись только при overwrite=True")
+
+
+def _changed_on_disk(path: Path) -> FileChangedError:
+    """`file_changed` по тому, что лежит на диске сейчас: хеш и время одной версии."""
+    data = _read_file(path)
+    if data is None:
+        return file_changed(str(path), None, None)
+    try:
+        modified = datetime.fromtimestamp(path.stat().st_mtime, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except OSError:
+        modified = None
+    return file_changed(str(path), _sha256(data), modified)
+
+
+def _check_history_folder(root: Path, folder: Path) -> None:
+    """Папка версий — настоящая: по ссылке копия и чистка ушли бы в чужую папку."""
+    link = linked_part(root, folder.relative_to(root))
+    if link is not None:
+        raise Kd2Error(
+            f"Файл не заменён: {link.relative_to(root).as_posix()} — ссылка на другую "
+            "папку, прежнюю версию туда не сохраняем. Уберите ссылку и повторите"
+        )
+
+
+def _put(handle: BinaryIO, data: bytes) -> None:
+    handle.write(data)
+    handle.flush()
+
+
+def path_key(path: Path) -> str:
+    """Ключ пути, который уже прошёл `resolve`: без обращения к диску."""
+    return os.path.normcase(str(path)).replace("\\", "/")
+
+
+def _known_keys(project: RulesProject, path: Path) -> list[str]:
+    """Ключи `known_versions` этого файла: сначала его путь, затем другие имена того же файла.
+
+    Другое имя — жёсткая ссылка или, в контейнере над папкой Windows, другой регистр: там
+    `normcase` регистр не меняет, и `Rules.xml` с `rules.xml` дают разные ключи одного файла.
+    """
+    key = identity_path(path)
+    return [
+        *((key,) if key in project.known_versions else ()),
+        *(other for other in project.known_versions if other != key and _same_file(other, path)),
+    ]
+
+
+def _same_file(left: str, right: Path) -> bool:
+    try:
+        return os.path.samefile(left, right)
+    except (OSError, ValueError):
+        # ValueError — ключ испорченного снимка, который путём быть не может (нулевой символ).
+        return False
+
+
+def _read_file(path: Path) -> bytes | None:
+    """Байты файла; файла нет — `None`. Файл есть, но не читается, — исключение, а не «нет»."""
+    if not path.is_file():
+        return None
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _snapshot_error(project: RulesProject, path: Path, error: Exception) -> RulesFormatError:
@@ -625,6 +976,78 @@ def _meta_int(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
+
+
+def _is_utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _meta_versions(value: object, project: RulesProject, directory: Path) -> dict[str, str]:
+    """Карта версий из `meta.json`. Испорчена часть — остальное в силе.
+
+    Файл, чья версия не прочитана, остаётся известным с неизвестным содержимым: проект его
+    видел, поэтому замена без подтверждения отклоняется, а не проходит как «не видел».
+    """
+    versions: dict[str, str] = {}
+    broken = not isinstance(value, dict)
+    for key, version in value.items() if isinstance(value, dict) else ():
+        if not _is_utf8(key):
+            # Такой ключ нельзя записать обратно: каждый следующий снимок падал бы.
+            broken = True
+            continue
+        valid = isinstance(version, str) and (
+            version == _UNKNOWN_VERSION or _SHA256.fullmatch(version) is not None
+        )
+        broken = broken or not valid
+        versions[key] = version if valid else _UNKNOWN_VERSION
+    if project.normalized_path is not None and project.normalized_path not in versions:
+        broken = True
+        versions[project.normalized_path] = _UNKNOWN_VERSION
+    if project.saved_path is not None:
+        saved = identity_path(project.saved_path)
+        if not versions.get(saved):
+            broken = broken or saved not in versions
+            versions[saved] = _saved_version(project.saved_sha256)
+    if broken:
+        logger.warning(
+            "Снимок %s: known_versions разобран не полностью, часть версий неизвестна", directory
+        )
+    return versions
+
+
+def _legacy_versions(project: RulesProject) -> dict[str, str]:
+    """Версии файлов для снимка сервера, который содержимое не запоминал (design Р3).
+
+    Последнее сохранение — по `saved_sha256`. Исходный файл — тот, что на диске, если время и
+    размер прежние. Иначе версия неизвестна: лишний отказ снимает один повтор с хешем, а пропуск
+    стоил бы чужой правки.
+    """
+    versions: dict[str, str] = {}
+    source = project.source_path
+    if source is not None and project.normalized_path is not None:
+        version = _UNKNOWN_VERSION
+        try:
+            if _source_stat(source) == (project.source_mtime_ns, project.source_size):
+                version = _sha256(source.read_bytes())
+        except OSError:
+            pass
+        versions[project.normalized_path] = version
+    if project.saved_path is not None:
+        versions[identity_path(project.saved_path)] = _saved_version(project.saved_sha256)
+    return versions
+
+
+def _saved_version(saved_sha256: str | None) -> str:
+    """`saved_sha256` (base64) в шестнадцатеричном виде; нет или не разобран — неизвестно."""
+    try:
+        version = base64.b64decode(saved_sha256 or "", validate=True).hex()
+    except ValueError:
+        return _UNKNOWN_VERSION
+    return version if _SHA256.fullmatch(version) else _UNKNOWN_VERSION
 
 
 _INPUT_KEYS = ("source_structure", "target_structure", "exchange_project_id")
@@ -670,6 +1093,7 @@ def _dump_meta(project: RulesProject) -> bytes:
         "saved_path": os.fspath(project.saved_path) if project.saved_path else None,
         "saved_sha256": project.saved_sha256,
         "saved_structures": project.saved_structures,
+        "known_versions": project.known_versions,
         "modified": project.modified,
     }
     if project.private:

@@ -13,6 +13,8 @@ MCP-сервер `kd-rules-mcp` разбирает, правит и провер
 3. Кандидаты — `match_objects` (с `text`), `match_properties`, `match_values`; `auto: false` — только твоим решением.
 4. Правки ПКО → ПКС → ПВД → ПРО; проверки — `rules_validate` без новых замечаний, обработчики — `handlers_export` →
    синтакс-чекер → `handlers_locate`; сохранение — `rules_save` (с ошибками проверки — отказ `rules_save_errors`).
+   `file_changed` — файл изменил кто-то другой: `rules_diff`, перенести чужие правки, повторить с `expected_sha256`.
+   `handlers.module_*` — база (БСП 3.1.12.381) исполнит код из конфигурации, а не из файла: `bsp-versions.md`.
    Проекты правил переживают перезапуск (снимки): открытые — `rules_projects`, законченный — `rules_close`.
 
 ## Типовые цепочки
@@ -21,8 +23,8 @@ MCP-сервер `kd-rules-mcp` разбирает, правит и провер
   `rule_update` → ПВД `rule_create` → `rules_validate` → `rules_save` → `registration_build` → `rules_pack`.
 - Доработка: `rules_open` → `rules_validate` → `rules_trace`/`rules_get` → `rule_update` → `rules_validate` →
   `handlers_export` → `rules_diff` → `rules_save`; правка загрузки — и в правилах корреспондента.
-- После обновления конфигурации: новая структура под другим `structure_id` → `structure_compare` →
-  `rules_validate` с новой структурой → правки → `rules_save`; модуль менеджера — `ed_create(mode="rebind")`.
+- После обновления конфигурации: новая структура под другим `structure_id` → `rules_upgrade_check` → правки →
+  `rules_validate` с новой структурой → `rules_save`; модуль менеджера — `ed_create(mode="rebind")`.
 - Универсальный формат: `ed_open` → `ed_overview` → `ed_schema_open` → `ed_validate(schema_id, structure_id)`.
 - Две базы через профиль: `project_exchanges` → его шаги → `live_base_check(exchange=…)` → `live_rules_check`.
 
@@ -32,8 +34,7 @@ MCP-сервер `kd-rules-mcp` разбирает, правит и провер
 - Перед первым вызовом серверов MCP для 1С — `.agents/skills/kd2-rules-build/references/mcp-1c.md`.
 - ПКО — `references/pko.md`, поиск и дубли — `search.md`, ПКС — `pks.md`, перечисления — `pkz.md`, ПВД — `pvd.md`,
   обработчики — `handlers.md`, ПРО — `pro.md` (в `.agents/skills/kd2-rules-build/references/`; без скиллов — те же
-  файлы через `reference_get`). Проверки — `references/checks.md`, инструменты — `references/tools.md`, сокращения
-  — `references/glossary.md`.
+  файлы через `reference_get`). Проверки — `checks.md`, инструменты — `tools.md`, сокращения — `glossary.md` там же.
 - Жалоба на живой обмен (задвоился, не нашёл, не выгрузился) — `.agents/skills/kd2-exchange-pitfalls/SKILL.md`.
 - Универсальный формат (правила — код модуля менеджера обмена) — `.agents/skills/kd3-rules/SKILL.md`.
 - Установить или обновить сервер, подключить ещё проект — `.agents/skills/kd-install/SKILL.md`.
@@ -46,8 +47,7 @@ MCP-сервер `kd-rules-mcp` разбирает, правит и провер
 из `project_list` и списка серверов твоего клиента. Общие правила работы с ними — набор comol `ai_rules_1c` в папке
 проекта (`folder`): `.cursor/rules/mcp-policy.mdc` и `.cursor/rules/mcp-first-search.mdc` (для Codex —
 `.codex/rules/`, список — `files` в `.ai-rules.json`) — прочитай их перед первым вызовом, затем дельту
-`references/mcp-1c.md`. Набора нет — скажи человеку, что работа с серверами 1С будет хуже
-(https://github.com/comol/ai_rules_1c). В папке обмена (есть `KD-EXCHANGE.md`) подключены серверы обеих сторон: чей
+`references/mcp-1c.md`. Набора нет — скажи человеку (https://github.com/comol/ai_rules_1c). В папке обмена чей
 сервер — по таблице в `KD-EXCHANGE.md`; без неё — вторая сторона по `references/second-side.md`.
 
 ## Где остановиться и спросить человека

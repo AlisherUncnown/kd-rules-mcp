@@ -2,10 +2,12 @@
 «Подготовка кода обработчиков к проверке»)."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
+from kd_rules_mcp.errors import WorkspacePathError
 from kd_rules_mcp.kd2.model import ExchangeRules
 from kd_rules_mcp.kd2.rules_io import load_exchange_rules
 from kd_rules_mcp.kd2.schema import CONVERSION_EVENTS
@@ -20,6 +22,7 @@ from kd_rules_mcp.validation.handlers import (
     locate,
 )
 from tests.corpus import EXCHANGE_KINDS, CorpusFile, corpus_params
+from tests.test_save_guard import link_folder
 
 # Каталог XML-выгрузки конфигурации «Конвертация данных 2.1» (эталон формата; выгружается
 # из своей базы КД Конфигуратором «в файлы»). Без переменной сверка с макетом пропускается.
@@ -315,6 +318,40 @@ def test_export_leaves_foreign_files(tmp_path: Path) -> None:
     export_handlers(load_exchange_rules(rules_xml()), tmp_path)
     for path, payload in before.items():
         assert path.read_bytes() == payload
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_export_does_not_write_through_link(tmp_path: Path, dropped: bool) -> None:
+    """На месте обёртки ссылка: отказ до очистки папки, прежние обёртки и цель ссылки целы.
+
+    `dropped` — этой обёртки в новой выгрузке уже нет.
+    """
+    rules = load_exchange_rules(rules_xml())
+    out = tmp_path / "out"
+    first = export_handlers(rules, out)
+    kept = file_of(first, rule_address(rules.root), "ПередВыгрузкойДанных")
+    outside = tmp_path / "outside"
+    kept.path.unlink()
+    if sys.platform == "win32":
+        # Символической ссылке на файл нужны права; точка подключения узнаётся тем же способом.
+        outside.mkdir()
+        link_folder(kept.path, outside)
+    else:
+        outside.write_text("чужое", encoding="utf-8")
+        kept.path.symlink_to(outside)
+    others = {item.path: item.path.read_bytes() for item in first.files if item != kept}
+    # Очищенный обработчик: его обёртку удалила бы выгрузка.
+    algorithm = next(item for item in rules.algorithms() if item.code == "Сложить")
+    algorithm.values["Текст"] = ""
+    if dropped:
+        rules.root.values["ПередВыгрузкойДанных"] = ""
+    with pytest.raises(WorkspacePathError, match="ссылка"):
+        export_handlers(rules, out)
+    assert others == {path: path.read_bytes() for path in others}
+    if outside.is_file():
+        assert outside.read_text(encoding="utf-8") == "чужое"
+    else:
+        assert list(outside.iterdir()) == []
 
 
 def test_repeat_export_without_changes_removes_nothing(tmp_path: Path) -> None:

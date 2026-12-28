@@ -185,7 +185,15 @@ class WorkspacePathError(Kd2Error):
 
 
 class FileLinkNotFoundError(Kd2Error):
-    """File is missing or the path is a directory."""
+    """File or folder is missing, or the path is of the other kind."""
+
+
+class FileChangedError(Kd2Error):
+    """File differs from the version the project knows; rules_diff, then expected_sha256."""
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.details = details or {}
 
 
 class RulesSaveErrorsError(Kd2Error):

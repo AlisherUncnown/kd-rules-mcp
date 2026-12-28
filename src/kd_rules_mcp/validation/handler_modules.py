@@ -9,6 +9,8 @@
 - `handlers.module_procedure` — обработка есть, экспортной процедуры обработчика в ней нет: вызов по
   имени (БСП381:14357–14400) кончается ошибкой обработчика.
 - `handlers.module_text` — процедура есть, код в ней другой: молча исполнится код конфигурации.
+- `handlers.extension_method` — метод расширения, меняющего исполнитель, не подходит к
+  конфигурации по параметрам: платформа его пропускает, остальные методы расширения действуют.
 
 Расширение `handlers_extension_build` подставляет вместо типовой обработки свою: сверяется она.
 
@@ -39,6 +41,7 @@ from kd_rules_mcp.validation.report import ValidationReport
 MODULE_MISSING = "handlers.module_missing"
 MODULE_PROCEDURE = "handlers.module_procedure"
 MODULE_TEXT = "handlers.module_text"
+EXTENSION_METHOD = "handlers.extension_method"
 
 SOURCE = "источник"
 TARGET = "приёмник"
@@ -103,6 +106,8 @@ def check_handler_modules(
         if connection is None:
             continue
         modules = handler_modules(connection)
+        if own and modules is not None:
+            _check_extension_methods(report, side, modules)
         if modules is None or modules.mode == UNKNOWN:
             if own:
                 report.skip(MODULE_PROCEDURE, _unknown_reason(side, modules))
@@ -134,7 +139,24 @@ def _unknown_reason(side: str, modules: HandlerModules | None) -> str:
     return (
         f"{side}: способ исполнения обработчиков не опознан — исполнитель правил доработан в "
         "конфигурации или расширении"
-    )
+    ) + (f" ({modules.reason})" if modules.reason else "")
+
+
+def _check_extension_methods(report: ValidationReport, side: str, modules: HandlerModules) -> None:
+    """Одно предупреждение на расширение со всеми методами, которые платформа пропустит."""
+    problems: dict[str, list[str]] = {}
+    for item in modules.problems:
+        problems.setdefault(item.extension, []).append(item.text)
+    for extension, texts in problems.items():
+        more = f"; и ещё {len(texts) - 3}" if len(texts) > 3 else ""
+        report.warning(
+            EXTENSION_METHOD,
+            CONVERSION_ADDRESS,
+            f"Расширение «{extension}» ({side}) не подходит к конфигурации целиком: "
+            f"{'; '.join(texts[:3])}{more}. Эти методы платформа пропустит, остальные действуют. "
+            "Приведите параметры в копии расширения к конфигурации или возьмите версию расширения "
+            "для этой БСП",
+        )
 
 
 def _check_side(
@@ -155,7 +177,20 @@ def _check_side(
             f"обработчиками конвертации». Обработчиков на этой стороне: {len(handlers)}",
         )
         return
+    unclear = sorted(
+        {item.procedure for item in handlers if modules.is_unclear(processor, item.procedure)}
+    )
+    if unclear:
+        more = f" и ещё {len(unclear) - 5}" if len(unclear) > 5 else ""
+        report.skip(
+            MODULE_PROCEDURE,
+            f"{side}: процедуры обработки «{processor}» не сверены: {', '.join(unclear[:5])}{more}"
+            " — они стоят под условием препроцессора, которое сервер не вычисляет, или модуль "
+            "обработки прочитан не полностью",
+        )
     for item in handlers:
+        if item.procedure in unclear:
+            continue
         found = procedures.get(item.procedure.casefold())
         if found is None:
             report.warning(

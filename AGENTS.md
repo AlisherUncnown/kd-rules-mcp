@@ -109,7 +109,9 @@
 - Правила: `rules_open` / `rules_create` → `rules_list`, `rules_get` → `rule_create`, `rule_update`,
   `rule_delete`, `pko_create_from_candidates` → `rules_validate` → `rules_save`; ZIP для загрузки в БСП —
   `rules_pack` (папка комплекта или файлы). Проекты правил переживают перезапуск контейнера: снимки в
-  `workspace\.projects\`, идентификатор — имя файла и хеш пути; закрыть — `rules_close`. Что изменилось между
+  `workspace\.projects\`, идентификатор — имя файла и хеш пути; закрыть — `rules_close`. Файл, который после открытия
+  изменил кто-то другой, `rules_save` не заменяет (`file_changed` → `rules_diff` → `expected_sha256`); заменённые версии
+  рабочей папки — в `workspace\.history\`, что в ней лежит — `workspace_list`. Что изменилось между
   двумя версиями правил или проектом и файлом — `rules_diff` (по адресам правил, без шума XML). Что сломалось в
   правилах после обновления конфигурации — `rules_upgrade_check` с новой структурой (только чтение).
 - Код обработчиков — `handlers_export`, синтакс-чекер, `handlers_locate`. Новая БСП исполняет обработки

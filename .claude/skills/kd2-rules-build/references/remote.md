@@ -19,6 +19,8 @@
 
 ## Забрать файл с сервера
 
+Какие файлы есть в рабочей папке сервера — `workspace_list` (один уровень; `folder` — папка из ответа).
+
 1. Файл сохранён (`rules_save`, `rules_pack` и другие инструменты, которые пишут файл) — `download_link(path)` с
    путём из ответа. В ответе: `url`, `file_name`, `size` (байты), `sha256`, `expires_at` и `command` — готовая
    команда: `command.windows` для Windows, `command.posix` для Linux и macOS.

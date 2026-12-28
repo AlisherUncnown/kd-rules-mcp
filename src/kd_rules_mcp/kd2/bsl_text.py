@@ -106,7 +106,7 @@ def _line_end(text: str, index: int) -> int:
     return len(text) if end < 0 else end
 
 
-def _blank(text: str, spans: list[tuple[int, int]]) -> str:
+def blank(text: str, spans: list[tuple[int, int]]) -> str:
     """Интервалы заменены пробелами, переводы строк на месте."""
     parts: list[str] = []
     position = 0
@@ -124,7 +124,7 @@ def _blank(text: str, spans: list[tuple[int, int]]) -> str:
 @lru_cache(maxsize=_CACHE)
 def strip_comments(text: str) -> str:
     """Текст с комментариями, заменёнными пробелами; литералы целы, длина та же."""
-    return _blank(text, list(_scan(text).comments))
+    return blank(text, list(_scan(text).comments))
 
 
 @lru_cache(maxsize=_CACHE)
@@ -134,7 +134,7 @@ def bsl_code(text: str) -> str:
     spans = list(scan.comments)
     for literal in scan.literals:
         spans.append((literal.start + 1, literal.end - 1 if literal.closed else literal.end))
-    return _blank(text, spans)
+    return blank(text, spans)
 
 
 def literals(text: str) -> list[str]:

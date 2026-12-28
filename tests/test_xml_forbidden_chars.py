@@ -77,7 +77,7 @@ def test_writer_refuses_and_keeps_file_and_snapshot(tmp_path: Path, char: str) -
     """Символ попал в модель мимо правок: файл, снимок и каталоги прежние."""
     service = _service(tmp_path)
     project = _open(service)
-    saved = service.workspace.save(project, "rules.xml")
+    saved = service.workspace.save(project, "rules.xml").path
     before = saved.read_bytes(), _snapshot(tmp_path, project)
     _exchange(service, project).pko()[0].values[HANDLER] = f"А = 1;{char}"
     message = rf"тег «{HANDLER}».*U\+{ord(char):04X} \(строка 1, позиция 7\)"

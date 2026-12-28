@@ -210,6 +210,7 @@ EXPECTED_TOOLS = {
     "rules_open",
     "rules_create",
     "rules_projects",
+    "workspace_list",
     "rules_overview",
     "rules_list",
     "rules_get",

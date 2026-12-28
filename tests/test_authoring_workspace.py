@@ -93,7 +93,7 @@ def _assert_saved_round_trip(
 ) -> None:
     assert isinstance(project.document, ExchangeRules)
     original = dump_rules(project.document)
-    saved = workspace.save(project.id, relative)
+    saved = workspace.save(project.id, relative).path
     assert project.saved_path == saved
     assert saved.is_file()
     _assert_same(saved, original)
@@ -142,17 +142,17 @@ def test_open_sample_save_preserves_canonical_form(tmp_path: Path, filename: str
     project = workspace.open_rules(source).project
     assert project.source_path == source.resolve()
     assert project.saved_path is None
-    saved = workspace.save(project.id, Path("saved") / filename)
+    saved = workspace.save(project.id, Path("saved") / filename).path
     assert project.saved_path == saved
     _assert_same(saved, source)
 
 
 def test_relative_and_absolute_paths_inside_workspace(tmp_path: Path) -> None:
     workspace, project = _workspace_with_sample(tmp_path)
-    relative = workspace.save(project.id, Path("dir") / ".." / "inside.xml")
+    relative = workspace.save(project.id, Path("dir") / ".." / "inside.xml").path
     assert relative == (workspace.root / "inside.xml").resolve()
     assert relative.is_file()
-    absolute = workspace.save(project.id, workspace.root / "abs.xml")
+    absolute = workspace.save(project.id, workspace.root / "abs.xml").path
     assert absolute == (workspace.root / "abs.xml").resolve()
     assert project.saved_path == absolute
 
@@ -160,7 +160,7 @@ def test_relative_and_absolute_paths_inside_workspace(tmp_path: Path) -> None:
 def test_relative_backslash_is_a_subdirectory(tmp_path: Path) -> None:
     """`sub\\rules.xml` — подпапка, а не файл с обратной косой в имени."""
     workspace, project = _workspace_with_sample(tmp_path)
-    saved = workspace.save(project.id, "sub\\rules.xml")
+    saved = workspace.save(project.id, "sub\\rules.xml").path
     root = workspace.root.resolve()
     assert saved.relative_to(root).parts == ("sub", "rules.xml")
     assert (root / "sub").is_dir()
@@ -223,14 +223,14 @@ def test_save_resets_modified(tmp_path: Path) -> None:
 
 def test_repeated_save_needs_overwrite(tmp_path: Path) -> None:
     workspace, project = _workspace_with_sample(tmp_path)
-    saved = workspace.save(project.id, "rules.xml")
+    saved = workspace.save(project.id, "rules.xml").path
     original = saved.read_bytes()
     with pytest.raises(Kd2Error, match="overwrite=True"):
         workspace.save(project.id, "rules.xml")
     assert saved.read_bytes() == original
     assert project.document is not None
     project.document.root.values["Комментарий"] = "правка"
-    rewritten = workspace.save(project.id, saved, overwrite=True)
+    rewritten = workspace.save(project.id, saved, overwrite=True).path
     assert rewritten == saved
     assert "правка".encode() in saved.read_bytes()
     assert project.saved_path == saved
@@ -280,7 +280,7 @@ def test_first_save_is_dump_rules(tmp_path: Path) -> None:
     """Первая запись в новый файл совпадает с `dump_rules`."""
     workspace, project = _workspace_with_sample(tmp_path)
     assert project.document is not None
-    saved = workspace.save(project.id, "fresh.xml")
+    saved = workspace.save(project.id, "fresh.xml").path
     assert saved.read_bytes() == dump_rules(project.document)
 
 
@@ -371,7 +371,7 @@ def test_hash_collision_lengthens_id(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_source_changed_after_file_changes(tmp_path: Path) -> None:
-    """Изменились размер или время файла — повторное открытие сообщает source_changed."""
+    """Изменилось содержимое файла — повторное открытие сообщает source_changed."""
     source = _copy_rules(tmp_path / "src", "exchange_rules.xml")
     workspace = RulesWorkspace(tmp_path / "ws")
     first = workspace.open_rules(source)
@@ -580,7 +580,7 @@ def test_private_number_skips_live_projects(tmp_path: Path) -> None:
 
 def test_close_removes_snapshot_and_keeps_saved_file(tmp_path: Path) -> None:
     workspace, project = _workspace_with_sample(tmp_path)
-    saved = workspace.save(project.id, "kept.xml")
+    saved = workspace.save(project.id, "kept.xml").path
     assert workspace.close(project.id) is True
     assert project.id not in workspace.ids()
     assert not (workspace.root / ".projects" / project.id).exists()

@@ -1,7 +1,6 @@
 """Перенос регистрации сервисом: синтетические входы, хеши и владение файлами."""
 
 import json
-import os
 import shutil
 from copy import deepcopy
 from pathlib import Path
@@ -10,6 +9,7 @@ from typing import Any
 import pytest
 
 from kd_rules_mcp.authoring.ed.manifest import json_bytes, sha256
+from kd_rules_mcp.authoring.workspace import identity_path
 from kd_rules_mcp.errors import Kd2Error
 from kd_rules_mcp.kd2.model import Node, RegistrationRules
 from kd_rules_mcp.kd2.rules_io import dump_rules, load_registration_rules
@@ -816,18 +816,12 @@ def test_invalid_plan_address_has_no_empty_component(tmp_path: Path, plan: Any) 
     assert payload["failures"][0]["address"] == "ПланОбмена"
 
 
-@pytest.mark.parametrize("disk_changed", [False, True])
-def test_manifest_hashes_memory_and_disk_separately(tmp_path: Path, disk_changed: bool) -> None:
+def test_manifest_hashes_memory_and_disk_separately(tmp_path: Path) -> None:
     service, args = setup(tmp_path)
     document = service.workspace.get(args["project_id"]).document
     assert isinstance(document, RegistrationRules)
     source = tmp_path / "RegistrationRules.xml"
-    if disk_changed:
-        stat = source.stat()
-        source.write_bytes(source.read_bytes().replace(b"OldFlag", b"OldFlab"))
-        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    else:
-        document.rules()[0].values["Наименование"] = "Правка в памяти"
+    document.rules()[0].values["Наименование"] = "Правка в памяти"
     model_hash = sha256(dump_rules(document))
     file_hash = sha256(source.read_bytes())
     preview = service.registration_retarget(**args)
@@ -859,7 +853,9 @@ def test_directory_distinguishes_reused_id_with_another_source(tmp_path: Path) -
     # Проверяем принадлежность даже при повторном использовании ID рабочего проекта.
     other = tmp_path / "other.xml"
     shutil.copy2(tmp_path / "RegistrationRules.xml", other)
-    service.workspace.get(args["project_id"]).source_path = other
+    project = service.workspace.get(args["project_id"])
+    project.source_path = other
+    project.known_versions[identity_path(other)] = sha256(other.read_bytes())
     updated = service.registration_retarget(**args)
     assert updated["output_path"] != preview["output_path"]
     write(service, args, updated)

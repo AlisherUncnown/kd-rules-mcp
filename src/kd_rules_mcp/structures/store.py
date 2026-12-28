@@ -19,6 +19,7 @@ from pathlib import Path
 from types import ModuleType
 
 from kd_rules_mcp.errors import Kd2Error, StructureNotFoundError
+from kd_rules_mcp.kd2 import bsl_preprocessor, bsl_text
 from kd_rules_mcp.structures import db, handler_modules, md83exp, xmlbuild, xmldump
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -34,7 +35,9 @@ def _code_version(*modules: ModuleType) -> str:
 
 
 LOADER_VERSION = _code_version(db, md83exp)
-BUILDER_VERSION = _code_version(db, xmldump, xmlbuild, handler_modules)
+BUILDER_VERSION = _code_version(
+    db, xmldump, xmlbuild, handler_modules, bsl_text, bsl_preprocessor
+)
 
 
 @dataclass(frozen=True, slots=True)

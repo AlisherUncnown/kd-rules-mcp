@@ -36,14 +36,17 @@ def _require_module_mode(structure_id: str, modules: HandlerModules | None) -> N
     if modules is None:
         reason = "структура собрана не из XML-выгрузки: способ исполнения обработчиков неизвестен"
     elif modules.mode == TEXT:
-        reason = "база исполняет обработчики из файла правил: расширение не нужно"
+        by = (
+            f" — это делает расширение «{modules.text_extension}»" if modules.text_extension else ""
+        )
+        reason = f"база исполняет обработчики из файла правил{by}: своё расширение не нужно"
     elif modules.mode == ABSENT:
         reason = "в конфигурации нет исполнителя правил КД 2"
     else:
         reason = (
             "способ исполнения обработчиков не опознан: исполнитель или выбор обработки изменён в "
             "конфигурации или расширении"
-        )
+        ) + (f" ({modules.reason})" if modules.reason else "")
     raise Kd2Error(f"Структура «{structure_id}»: {reason}")
 
 

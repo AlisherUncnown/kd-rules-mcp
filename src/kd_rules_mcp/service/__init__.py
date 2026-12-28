@@ -29,12 +29,14 @@ from kd_rules_mcp.service.review import ReviewMixin
 from kd_rules_mcp.service.rules import RulesMixin
 from kd_rules_mcp.service.structures import StructuresMixin
 from kd_rules_mcp.service.upgrade import UpgradeMixin
+from kd_rules_mcp.service.workspace_list import WorkspaceListMixin
 
 __all__ = ["Kd2Service", "PathMap", "Settings"]
 
 
 class Kd2Service(
     FileLinksMixin,
+    WorkspaceListMixin,
     LiveFormatMixin,
     LiveCompareMixin,
     LiveMixin,

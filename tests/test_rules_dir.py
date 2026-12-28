@@ -64,9 +64,12 @@ def test_workspace_writes_into_allowed_folder_only(tmp_path: Path) -> None:
     project = workspace.open_rules(RULES).project
     rules = tmp_path / "project" / "rules"
     rules.mkdir(parents=True)
-    saved = workspace.save(project.id, rules / "ExchangeRules.xml", allowed=[rules])
+    saved = workspace.save(project.id, rules / "ExchangeRules.xml", allowed=[rules]).path
     assert saved == (rules / "ExchangeRules.xml").resolve() and saved.is_file()
-    assert workspace.save(project.id, "rel.xml", allowed=[rules]).parent == workspace.root.resolve()
+    assert (
+        workspace.save(project.id, "rel.xml", allowed=[rules]).path.parent
+        == workspace.root.resolve()
+    )
     for outside in (tmp_path / "project" / "x.xml", rules / ".." / "x.xml"):
         with pytest.raises(WorkspacePathError, match=re.escape(str(rules.resolve()))):
             workspace.save(project.id, outside, allowed=[rules])

@@ -25,8 +25,28 @@ from kd_rules_mcp.projects import (
 )
 from kd_rules_mcp.service.paths import Settings, _is_absolute
 from kd_rules_mcp.service.views import counts, edit_view
+from kd_rules_mcp.structures.handler_modules import ABSENT, HandlerModules
 from kd_rules_mcp.structures.store import LoadResult, StructureStore
 from kd_rules_mcp.validation.exchange_plan import plan_name_from_path
+
+# По выгрузке не видно, что сделано с расширением в базе.
+_EXTENSION_NOTE = (
+    "по выгрузке не видно, включено ли расширение, снят ли у него безопасный режим и включена ли в "
+    "правилах отладка обработчиков (при ней исполняются процедуры обработки)"
+)
+
+
+def _handlers_view(handlers: HandlerModules) -> dict[str, Any]:
+    """Чем база исполняет обработчики КД 2: способ, расширение, причина и замечания."""
+    view: dict[str, Any] = {"mode": handlers.mode}
+    if handlers.text_extension:
+        view |= {"extension": handlers.text_extension, "note": _EXTENSION_NOTE}
+    if handlers.reason:
+        view["reason"] = handlers.reason
+    if handlers.problems:
+        view["problems_total"] = len(handlers.problems)
+        view["problems"] = [item.text for item in handlers.problems[:5]]
+    return view
 
 
 class ServiceBase:
@@ -223,12 +243,19 @@ class ServiceBase:
         """Путь записи на сервере — в рабочей папке или `rules_dir` проекта; иначе ошибка с
         разрешёнными каталогами путями агента (пути контейнера агенту ничего не скажут)."""
         try:
-            return self.workspace.resolve(self._write_path(path), list(self.rules_dirs().values()))
+            local = self.workspace.resolve(self._write_path(path), list(self.rules_dirs().values()))
         except WorkspacePathError as error:
             raise WorkspacePathError(
                 f"Сохранение «{path}» отклонено: путь вне рабочей папки и папок правил проектов. "
                 f"Разрешено: {', '.join(self.writable_dirs())}"
             ) from error
+        folder = self.workspace.service_folder(local)
+        if folder is not None:
+            raise WorkspacePathError(
+                f"Сохранение «{path}» отклонено: {folder} — служебная папка сервера. "
+                "Выберите другой путь в рабочей папке"
+            )
+        return local
 
     def _local(self, path: str) -> Path | None:
         r"""Локальный путь сервера; абсолютный путь агента, который не удалось перевести на этой ОС
@@ -303,4 +330,7 @@ class ServiceBase:
             top = sorted(result.unresolved.items(), key=lambda item: -item[1])[:20]
             view["unresolved_total"] = len(result.unresolved)
             view["unresolved_top"] = dict(top)
+        handlers = HandlerModules.load(self.store.meta(result.structure_id))
+        if handlers is not None and handlers.mode != ABSENT:
+            view["kd2_handlers"] = _handlers_view(handlers)
         return view
